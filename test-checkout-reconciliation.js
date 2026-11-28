@@ -716,3 +716,26 @@ test('a pending refund is checked less often as it ages', async context => {
     const delay = new Date(scenario.record.next_check_at).getTime() - Date.now();
     assert.ok(delay > 9 * 60 * 1000 && delay <= 10 * 60 * 1000, `three hours in, checks every 10 minutes (got ${delay} ms)`);
 });
+
+test('a refund recorded by hand in Desk sends the usual refund e-mail once', async context => {
+    const scenario = fixture(context);
+    const reconciliation = require('./services/checkoutReconciliationService');
+    Object.assign(scenario.record, { state: 'refund_completed', refund_status: 'completed', payment_verified_at: new Date(),
+        refund_id: crypto.randomUUID(), refund_amount_minor: 10217, currency: 'AED', refund_verified_at: new Date(),
+        refund_manual: { provider_reference: 'ZR-7f3a91', note: 'Refunded from the Ziina dashboard.', by: 'boss@mkhadda.test', at: new Date() },
+        refund_notification_status: 'pending', next_check_at: new Date(0),
+        encrypted_notification: checkout.encryptDetails({ email: 'guest@example.test', guestName: 'Test Guest', checkin: '2099-10-15', checkout: '2099-10-17' }) });
+    const send = context.mock.method(notification, 'sendRefundConfirmation', async message => {
+        assert.equal(message.email, 'guest@example.test');
+        assert.equal(message.amountMinor, 10217);
+        assert.equal(message.currency, 'AED');
+        assert.equal(message.sandbox, true);
+        return { messageId: 'fixture' };
+    });
+    await reconciliation.reconcileAttempt(scenario.record._id);
+    assert.equal(send.mock.callCount(), 1);
+    assert.equal(scenario.record.refund_notification_status, 'sent');
+    scenario.record.next_check_at = new Date(0);
+    await reconciliation.reconcileAttempt(scenario.record._id);
+    assert.equal(send.mock.callCount(), 1, 'never twice');
+});

@@ -51,6 +51,8 @@ const checkoutAttemptSchema = new mongoose.Schema({
     refund_notification_attempted_at: Date,
     refund_notification_sent_at: Date,
     refund_alert_sent_at: Date,
+    // A refund made outside the automatic flow (e.g. in the Ziina dashboard) and recorded in Desk.
+    refund_manual: { provider_reference: String, note: String, by: String, at: Date },
     next_check_at: Date,
     lease_id: String,
     lease_until: Date,

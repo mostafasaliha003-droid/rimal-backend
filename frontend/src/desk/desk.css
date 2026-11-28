@@ -326,3 +326,10 @@ html[dir="rtl"] .gauge svg { transform: scaleX(-1); }
 .error-main small { display: flex; align-items: center; gap: 4px; }
 .error-head .rot { transform: rotate(180deg); }
 .error-stack { margin: 0; padding: 14px 16px; background: var(--plum-9); color: #e6dff0; font-size: 12px; line-height: 1.6; overflow-x: auto; white-space: pre-wrap; }
+
+/* Recording a refund made by hand (booking panel, admin only). */
+.bp-card form.stack { margin-top: 10px; gap: 10px; }
+.field { display: grid; gap: 6px; font-size: 13px; font-weight: 600; color: var(--muted); }
+.field input, .field textarea { width: 100%; color: var(--ink); font-weight: 500; }
+.check { display: flex; align-items: flex-start; gap: 8px; font-size: 13px; line-height: 1.5; }
+.check input { min-height: auto; width: 18px; height: 18px; margin-top: 2px; accent-color: var(--plum-6); }

@@ -14,6 +14,8 @@ function matches(row, filter) {
         const value = row[key];
         if (condition && typeof condition === 'object' && !(condition instanceof Date) && !Array.isArray(condition)) {
             if ('$in' in condition) return condition.$in.includes(value);
+            if ('$exists' in condition) return condition.$exists ? value !== undefined : value === undefined;
+            if ('$lte' in condition) return value !== undefined && value <= condition.$lte;
             if ('$type' in condition) return condition.$type === 'date' ? value instanceof Date : typeof value === condition.$type;
             if ('$regex' in condition) return new RegExp(condition.$regex, condition.$options).test(String(value ?? ''));
             if ('$gte' in condition || '$lt' in condition) return (!condition.$gte || value >= condition.$gte) && (!condition.$lt || value < condition.$lt);
@@ -69,10 +71,11 @@ async function desk(t, { financialDetails, rates } = {}) {
     const Cancellation = model([{ _id: 'P-2', state: 'cancelled', amount_payable: { amount: '0.00', currency_code: 'USD' } }]);
     const Conversation = model([{ _id: 'c'.repeat(64), reference: 'MKH-1', realm: 'sandbox', status: 'open', lastMessage: 'hi' }]);
     const FinanceSetting = model([]);
+    const Audit = model([]);
     let financialCalls = 0;
     const app = express(); app.use(express.json());
     app.use('/desk', createDeskRouter({ sessions, auth: createSessionAuthMiddleware({ sessions, realm: 'sandbox' }), adminEmail: 'boss@mkhadda.test', adminPasswordHash: adminHash,
-        comparePassword: bcrypt.compare, hashPassword: password => bcrypt.hash(password, 4), Staff, Booking, Checkout, Cancellation, Conversation, FinanceSetting,
+        comparePassword: bcrypt.compare, hashPassword: password => bcrypt.hash(password, 4), Staff, Booking, Checkout, Cancellation, Conversation, FinanceSetting, Audit,
         ratehawk: { retrieveFinancialDetails: async () => { financialCalls++; return financialDetails || { contract: { reporting_currency: 'USD', deposit: '1500.00', credit_limit: '5000.00', max_booking_price: '6100.00', overdue_debt: '0.00', unpaid_orders_sum: '400.00', unpaid_ref_orders_sum: '300.00', unpaid_non_ref_orders_sum: '100.00', contract_overpay: '0.00' }, contract_datas: [] }; },
             getHotelPageRates: async () => [{ hid: 7, rates: rates || [] }], searchLiveRatesByRegion: async () => [] },
         customerPrice: rate => ({ amount: Math.round(Number(rate.payment_options.payment_types[0].amount) * 107) / 100, currency: rate.payment_options.payment_types[0].currency_code }),
@@ -84,7 +87,7 @@ async function desk(t, { financialDetails, rates } = {}) {
         return { status: response.status, body: await response.json() };
     };
     const login = async (email, password) => (await call('/login', { method: 'POST', body: { email, password } })).body;
-    return { call, login, Staff, FinanceSetting, financialCalls: () => financialCalls };
+    return { call, login, Staff, FinanceSetting, Checkout, Booking, Audit, financialCalls: () => financialCalls };
 }
 
 test('the administrator and active agents sign in; everyone else gets the same refusal', async t => {
@@ -227,4 +230,71 @@ test('crash reports are scrubbed, counted by fingerprint and listed for the admi
     const list = await (await fetch(base + '/desk/errors', { headers: { Authorization: 'Bearer admin' } })).json();
     assert.equal(list.errors[0].count, 2); assert.equal(list.errors[0].platform, 'android');
     assert.equal(publicApi({ path: '/api/app/errors', method: 'POST', query: {} }), true);
+});
+
+test('the administrator records a refund made by hand: review closed, guest e-mail queued, audit kept', async t => {
+    const d = await desk(t);
+    const sent = new Date('2026-11-28T12:26:16Z');
+    d.Booking.rows.push({ bookingReference: 'MKH-9', hotelName: 'Shore Resort', customerName: 'Layla', status: 'cancelled', provider: 'ratehawk', createdAt: sent });
+    d.Checkout.rows.push({ _id: 'chk-9', reference: 'MKH-9', state: 'refund_review', amount_minor: 10217, currency: 'AED', payment_provider: 'ziina',
+        refund_id: 'r-9', refund_amount_minor: 10217, refund_sent_at: sent, refund_status: 'failed', action_required: 'refund_rejected',
+        error: 'refund_rejected:TRANSACTION_NOT_FOUND', encrypted_notification: { iv: 'i', tag: 't', ciphertext: 'c' }, ziina_test: true });
+    const admin = await d.login('boss@mkhadda.test', 'admin-password-long');
+    const agent = await d.login('agent@mkhadda.test', 'agent-password-long');
+    const path = '/care/bookings/MKH-9/manual-refund';
+    const good = { amount: '102.17', currency: 'AED', providerReference: 'ZR-7f3a91', note: 'Ziina refused the automatic refund; refunded from the dashboard.', confirm: true };
+
+    const panel = (await d.call('/care/bookings/MKH-9', { token: admin.token })).body;
+    assert.equal(panel.refund.canMarkRefunded, true);
+    assert.equal(panel.refund.reason, 'refund_rejected:TRANSACTION_NOT_FOUND');
+    assert.equal((await d.call('/care/bookings/MKH-9', { token: agent.token })).body.refund, undefined, 'agents never see refund money');
+
+    assert.equal((await d.call(path, { token: agent.token, method: 'POST', body: good })).status, 401, 'agents cannot record refunds (same refusal as other admin routes)');
+    for (const [change, error] of [[{ confirm: false }, 'manual_refund_confirmation_required'], [{ amount: '102.18' }, 'manual_refund_amount_invalid'],
+        [{ amount: '0' }, 'manual_refund_amount_invalid'], [{ amount: '1e3' }, 'manual_refund_amount_invalid'], [{ currency: 'USD' }, 'manual_refund_currency_mismatch'],
+        [{ providerReference: 'x' }, 'manual_refund_reference_invalid'], [{ providerReference: 'ZR 1; DROP' }, 'manual_refund_reference_invalid'], [{ note: ' ' }, 'manual_refund_note_invalid']]) {
+        const response = await d.call(path, { token: admin.token, method: 'POST', body: { ...good, ...change } });
+        assert.equal(response.body.error, error, JSON.stringify(change));
+    }
+    assert.equal(d.Checkout.rows.find(row => row.reference === 'MKH-9').state, 'refund_review', 'nothing changes on a refused request');
+    assert.equal(d.Audit.rows.length, 0);
+
+    const done = await d.call(path, { token: admin.token, method: 'POST', body: good });
+    assert.equal(done.status, 200);
+    assert.deepEqual(done.body.refund, { state: 'refund_completed', amountMinor: 10217, currency: 'AED', email: 'queued' });
+    const row = d.Checkout.rows.find(item => item.reference === 'MKH-9');
+    assert.equal(row.state, 'refund_completed');
+    assert.equal(row.refund_status, 'completed');
+    assert.equal(row.refund_notification_status, 'pending', 'the worker sends the usual refund e-mail');
+    assert.ok(row.next_check_at <= new Date());
+    assert.equal(row.error, '');
+    assert.deepEqual({ ...row.refund_manual, at: undefined }, { provider_reference: 'ZR-7f3a91', note: good.note, by: 'boss@mkhadda.test', at: undefined });
+    assert.equal(d.Audit.rows.length, 1);
+    assert.equal(d.Audit.rows[0].action, 'manual_refund');
+    assert.equal(d.Audit.rows[0].actor, 'boss@mkhadda.test');
+    assert.equal(d.Audit.rows[0].details.previous_state, 'refund_review');
+    assert.equal(d.Audit.rows[0].details.previous_reason, 'refund_rejected:TRANSACTION_NOT_FOUND');
+    assert.equal(d.Audit.rows[0].details.amount_minor, 10217);
+
+    const again = await d.call(path, { token: admin.token, method: 'POST', body: good });
+    assert.equal(again.status, 409, 'recorded once only');
+    assert.equal(d.Audit.rows.length, 1);
+    const after = (await d.call('/care/bookings/MKH-9', { token: admin.token })).body;
+    assert.equal(after.refund.canMarkRefunded, false);
+    assert.equal(after.refund.manual.by, 'boss@mkhadda.test');
+    assert.equal(after.timeline.at(-1).event, 'refunded_manually');
+});
+
+test('a manual refund without stored guest contact is recorded but flagged, not e-mailed', async t => {
+    const d = await desk(t);
+    d.Booking.rows.push({ bookingReference: 'MKH-8', hotelName: 'Shore Resort', customerName: 'Omar', status: 'cancelled', createdAt: new Date() });
+    d.Checkout.rows.push({ _id: 'chk-8', reference: 'MKH-8', state: 'refund_unknown', amount_minor: 5000, currency: 'AED', refund_amount_minor: 5000, error: 'refund_status_unavailable' });
+    const admin = await d.login('boss@mkhadda.test', 'admin-password-long');
+    const done = await d.call('/care/bookings/MKH-8/manual-refund', { token: admin.token, method: 'POST',
+        body: { amount: '50', currency: 'AED', providerReference: 'ZR-0001', note: 'Refunded by hand.', confirm: true } });
+    assert.equal(done.body.refund.email, 'contact_unavailable');
+    const row = d.Checkout.rows.find(item => item.reference === 'MKH-8');
+    assert.equal(row.refund_notification_status, 'review');
+    assert.equal(row.action_required, 'review_refund_notification_details');
+    assert.equal(row.next_check_at, null);
 });

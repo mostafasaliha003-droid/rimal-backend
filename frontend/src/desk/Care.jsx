@@ -6,6 +6,50 @@ import { Empty, ErrorState, ProviderChip, Skeleton, StatusChip } from './ui';
 
 const dir = text => /^[^A-Za-z]*[֐-ࣿ]/.test(text || '') ? 'rtl' : 'ltr';
 
+const THREE_DECIMALS = new Set(['BHD', 'KWD', 'OMR', 'JOD']);
+const major = (minor, currency) => minor === null || minor === undefined ? '' : (minor / (THREE_DECIMALS.has(currency) ? 1000 : 100)).toFixed(THREE_DECIMALS.has(currency) ? 3 : 2);
+
+/** Admin only: the refund state, and recording a refund made by hand in the Ziina dashboard. */
+function RefundCard({ reference, refund, onDone }) {
+    const { t, lang } = useT();
+    const [amount, setAmount] = useState(major(refund.amountMinor, refund.currency));
+    const [providerReference, setProviderReference] = useState('');
+    const [note, setNote] = useState('');
+    const [confirmed, setConfirmed] = useState(false);
+    const [state, setState] = useState({ saving: false, error: null, done: null });
+    const submit = async event => {
+        event.preventDefault();
+        setState({ saving: true, error: null, done: null });
+        try {
+            const result = await desk(`/care/bookings/${encodeURIComponent(reference)}/manual-refund`, { method: 'POST',
+                body: { amount: amount.trim(), currency: refund.currency, providerReference: providerReference.trim(), note: note.trim(), confirm: confirmed } });
+            setState({ saving: false, error: null, done: result.refund.email });
+            onDone?.();
+        } catch (error) {
+            setState({ saving: false, error: t.manualErrors[error.code] || error.code, done: null });
+        }
+    };
+    return <section className="bp-card bp-money"><h4><Lock size={14} />{t.refundTitle}</h4>
+        <div className="bp-kv"><span>{t.refundState}</span><b>{refund.state}</b></div>
+        {refund.reason && <div className="bp-kv"><span>{t.refundReason}</span><b className="mono small">{refund.reason}</b></div>}
+        <div className="bp-kv"><span>{t.refundAmount}</span><b className="tabular">{fmt(Number(major(refund.amountMinor, refund.currency)), refund.currency)}</b></div>
+        <div className="bp-kv"><span>{t.refundPaid}</span><b className="tabular">{fmt(Number(major(refund.paidMinor, refund.currency)), refund.currency)}</b></div>
+        {refund.sentAt && <div className="bp-kv"><span>{t.refundSentAt}</span><small>{dateTime(refund.sentAt, lang)}</small></div>}
+        {refund.manual && <p className="muted small">{t.manualBy}: {refund.manual.by} · {dateTime(refund.manual.at, lang)} · <span className="mono">{refund.manual.providerReference}</span><br />{refund.manual.note}</p>}
+        {state.done && <p className="pos strong" role="status">{state.done === 'queued' ? t.manualDone : t.manualDoneNoEmail}</p>}
+        {refund.canMarkRefunded && !state.done && <form className="stack" onSubmit={submit}>
+            <p className="strong">{t.markRefunded}</p>
+            <p className="muted small">{t.markRefundedHelp}</p>
+            <label className="field"><span>{t.refundAmount} ({refund.currency})</span><input dir="ltr" inputMode="decimal" value={amount} onChange={e => setAmount(e.target.value)} required /></label>
+            <label className="field"><span>{t.providerRef}</span><input dir="ltr" value={providerReference} onChange={e => setProviderReference(e.target.value)} maxLength={120} required /></label>
+            <label className="field"><span>{t.note}</span><textarea dir="auto" rows={3} value={note} onChange={e => setNote(e.target.value)} maxLength={1000} placeholder={t.notePlaceholder} required /></label>
+            <label className="check"><input type="checkbox" checked={confirmed} onChange={e => setConfirmed(e.target.checked)} /><span>{t.confirmManual}</span></label>
+            {state.error && <p className="neg small" role="alert">{state.error}</p>}
+            <button className="btn btn-primary" disabled={!confirmed || state.saving}>{state.saving ? t.manualSaving : t.submitManual}</button>
+        </form>}
+    </section>;
+}
+
 /** The live picture of one booking: status, stay, policy, timeline, contact (and money for the admin). */
 export function BookingPanel({ reference, onOpenChat, compact = false }) {
     const { t, lang, role } = useT();
@@ -13,7 +57,7 @@ export function BookingPanel({ reference, onOpenChat, compact = false }) {
     if (!reference) return null;
     if (live.error && !live.data) return <ErrorState error={live.error} retry={live.reload} />;
     if (!live.data) return <div className="stack"><Skeleton h={90} /><Skeleton h={140} /></div>;
-    const { booking: b, policy, live: now, timeline, conversation, economics } = live.data;
+    const { booking: b, policy, live: now, timeline, conversation, economics, refund } = live.data;
     const status = b.status === 'cancelled' ? 'cancelled' : b.confirmedAt ? 'confirmed' : 'pending';
     return <div className={`booking-panel ${compact ? 'compact' : ''}`}>
         <header><div><span className="eyebrow">{t.bookingPanel}</span><h3 className="mono">{b.reference}</h3></div><StatusChip status={status} /></header>
@@ -52,6 +96,7 @@ export function BookingPanel({ reference, onOpenChat, compact = false }) {
             <div className="bp-kv"><span>{t.fee}</span><b className="tabular">{fmt(economics.reporting.fee)}</b></div>
             <div className="bp-kv"><span>{t.net}</span><b className={`tabular ${economics.reporting.net < 0 ? 'neg' : 'pos'}`}>{fmt(economics.reporting.net)}</b></div>
         </section>}
+        {role === 'admin' && refund && <RefundCard reference={b.reference} refund={refund} onDone={live.reload} />}
         {onOpenChat && (conversation ? <button className="btn btn-primary" onClick={() => onOpenChat(conversation.id, b.reference)}><MessageCircle size={16} />{t.openChat}</button>
             : <p className="muted small">{t.noChat}</p>)}
     </div>;

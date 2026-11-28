@@ -10,12 +10,17 @@ const finance = require('./deskFinanceModel');
  *   /api/v1/desk/suppliers             admin: supplier deposit / credit / unpaid orders
  *   /api/v1/desk/rates                 admin: live supplier net rates next to our sell price
  *   /api/v1/desk/care/bookings         admin + agent: booking lookup, status and policies (no costs for agents)
+ *   /api/v1/desk/care/bookings/:ref/manual-refund  admin: record a refund made by hand (closes the review, e-mails the guest)
  * Agents never receive cost, fee or margin fields.
  */
 const fail = (code, httpStatus = 400) => Object.assign(new Error(code), { code, httpStatus });
 const EMAIL = /^[^\s@]{1,64}@[^\s@]{1,190}\.[^\s@]{2,}$/;
 const REFERENCE = /^[A-Za-z0-9_-]{1,120}$/;
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
+// A refund can be recorded by hand only once the automatic refund has stopped (refused or unconfirmed).
+const MANUAL_REFUND_STATES = ['refund_review', 'refund_unknown'];
+const PROVIDER_REFERENCE = /^[A-Za-z0-9][A-Za-z0-9_.:-]{2,119}$/;
+const AMOUNT = /^\d{1,9}(?:\.\d{1,3})?$/;
 const escapeRegex = value => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 function freeCancellationBefore(snapshot) {
@@ -55,7 +60,8 @@ function rateRows(hotel, customerPrice) {
 function createDeskRouter({ sessions, auth, adminEmail, adminPasswordHash, comparePassword, hashPassword,
     Staff, Booking, Checkout, Cancellation, Conversation, FinanceSetting,
     ratehawk, enrichHotels = async hotels => hotels, customerPrice, liveRates = async () => ({ rates: {} }),
-    bookingInfo = null, loginLimiter = (_req, _res, next) => next(), now = Date.now }) {
+    bookingInfo = null, loginLimiter = (_req, _res, next) => next(), now = Date.now,
+    Audit = require('../models/CheckoutAudit'), minorUnits = require('./ziinaClient').minorUnits }) {
     const router = express.Router();
     const staff = auth.requireRole(['admin', 'agent']);
     const admin = auth.requireRole('admin');
@@ -255,7 +261,8 @@ function createDeskRouter({ sessions, auth, adminEmail, adminPasswordHash, compa
             checkout?.notification_sent_at && { at: checkout.notification_sent_at, event: 'voucher_sent' },
             cancellation?.createdAt && { at: cancellation.createdAt, event: 'cancellation_requested' },
             cancellation?.state === 'cancelled' && { at: cancellation.updatedAt, event: 'cancelled' },
-            checkout?.refund_verified_at && { at: checkout.refund_verified_at, event: 'refunded' }
+            checkout?.refund_verified_at && { at: checkout.refund_verified_at, event: checkout.refund_manual?.at ? 'refunded_manually' : 'refunded',
+                ...(checkout.refund_manual?.by ? { by: checkout.refund_manual.by } : {}) }
         ].filter(Boolean).sort((a, b) => new Date(a.at) - new Date(b.at));
         const result = { booking: { ...caseView(booking, checkout), supplierReference: booking.supplierReference || null, hotelConfirmationNumber: booking.hotelConfirmationNumber || null,
             room: booking.roomType || null, companions: Array.isArray(booking.companions) ? booking.companions.length : 0 },
@@ -263,11 +270,54 @@ function createDeskRouter({ sessions, auth, adminEmail, adminPasswordHash, compa
         cancellation: cancellation ? { state: cancellation.state, reference: cancellation.cancellation_reference || null, customerRefund: checkout?.refund_amount_minor ?? null } : null,
         conversation: conversation ? { id: conversation._id, status: conversation.status, lastMessage: conversation.lastMessage || '', updatedAt: conversation.updatedAt } : null };
         // Money detail is for the administrator only.
+        if (req.auth.role === 'admin' && checkout && (String(checkout.state).startsWith('refund_') || checkout.refund_id)) {
+            result.refund = { state: checkout.state, amountMinor: checkout.refund_amount_minor ?? checkout.amount_minor ?? null, paidMinor: checkout.amount_minor ?? null,
+                currency: checkout.currency || null, reason: checkout.error || checkout.action_required || null, sentAt: checkout.refund_sent_at || null,
+                manual: checkout.refund_manual?.at ? { providerReference: checkout.refund_manual.provider_reference, note: checkout.refund_manual.note,
+                    by: checkout.refund_manual.by, at: checkout.refund_manual.at } : null,
+                canMarkRefunded: MANUAL_REFUND_STATES.includes(checkout.state) };
+        }
         if (req.auth.role === 'admin' && checkout && finance.PAID.includes(checkout.state)) {
             const table = await liveRates().catch(() => ({ rates: {} }));
             result.economics = finance.economics({ checkout, booking, cancellation, schedules: await schedules(), liveRates: table.rates || {} });
         }
         return result;
+    }));
+
+    // A refund made by hand (e.g. in the Ziina dashboard after Ziina refused the automatic one):
+    // closes the review, sends the guest the usual refund e-mail and keeps an audit entry.
+    router.post('/care/bookings/:reference/manual-refund', admin, handle(async req => {
+        const reference = req.params.reference || '';
+        if (!REFERENCE.test(reference)) throw fail('desk_booking_not_found', 404);
+        const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : {};
+        if (body.confirm !== true) throw fail('manual_refund_confirmation_required');
+        const checkout = await Checkout.findOne({ reference }).lean();
+        if (!checkout) throw fail('desk_booking_not_found', 404);
+        if (!MANUAL_REFUND_STATES.includes(checkout.state)) throw fail('manual_refund_not_allowed', 409);
+        if (typeof body.currency !== 'string' || body.currency !== checkout.currency) throw fail('manual_refund_currency_mismatch');
+        let amountMinor;
+        try { amountMinor = AMOUNT.test(String(body.amount ?? '')) ? minorUnits(String(body.amount), checkout.currency) : NaN; }
+        catch { amountMinor = NaN; }
+        if (!Number.isSafeInteger(amountMinor) || amountMinor <= 0 || !Number.isSafeInteger(checkout.amount_minor) || amountMinor > checkout.amount_minor) {
+            throw fail('manual_refund_amount_invalid');
+        }
+        const providerReference = typeof body.providerReference === 'string' ? body.providerReference.trim() : '';
+        if (!PROVIDER_REFERENCE.test(providerReference)) throw fail('manual_refund_reference_invalid');
+        const note = typeof body.note === 'string' ? body.note.trim() : '';
+        if (note.length < 3 || note.length > 1000 || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(note)) throw fail('manual_refund_note_invalid');
+        const at = new Date(now());
+        const canNotify = Boolean(checkout.encrypted_notification);
+        const updated = await Checkout.findOneAndUpdate({ reference, state: checkout.state,
+            $or: [{ lease_until: { $exists: false } }, { lease_until: { $lte: at } }] }, { $set: {
+            state: 'refund_completed', refund_status: 'completed', refund_amount_minor: amountMinor, refund_verified_at: at,
+            refund_manual: { provider_reference: providerReference, note, by: req.auth.email, at },
+            refund_notification_status: canNotify ? 'pending' : 'review', next_check_at: canNotify ? at : null,
+            action_required: canNotify ? '' : 'review_refund_notification_details', error: '' } }).lean();
+        if (!updated) throw fail('manual_refund_conflict', 409);
+        await Audit.create({ reference, checkout_id: String(checkout._id ?? ''), action: 'manual_refund', actor: req.auth.email, role: req.auth.role, at,
+            details: { previous_state: checkout.state, previous_reason: checkout.error || checkout.action_required || '', amount_minor: amountMinor,
+                expected_refund_minor: checkout.refund_amount_minor ?? null, currency: checkout.currency, provider_reference: providerReference, note } });
+        return { refund: { state: 'refund_completed', amountMinor, currency: checkout.currency, email: canNotify ? 'queued' : 'contact_unavailable' } };
     }));
     return router;
 }
