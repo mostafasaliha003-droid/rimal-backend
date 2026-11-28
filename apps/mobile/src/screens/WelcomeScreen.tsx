@@ -12,7 +12,6 @@ import type { IconName } from '../components/Primitives';
 import { useReducedMotion } from '../components/motion';
 import { haptic } from '../components/haptics';
 import { TabbyBanner } from '../components/TabbyPromo';
-import { TABBY_PROMO_ENABLED } from '../api/config';
 
 const native = Platform.OS !== 'web';
 const hovered = (state: PressableStateCallbackType) => Boolean((state as { hovered?: boolean }).hovered);
@@ -268,10 +267,10 @@ export default function WelcomeScreen() {
       </Animated.View>
 
       {/* Tabby's approved banner, in Tabby's light theme. */}
-      {TABBY_PROMO_ENABLED && <Animated.View style={[styles.promo, wide && styles.promoWide, { opacity: intro.promo,
+      <Animated.View style={[styles.promo, wide && styles.promoWide, { opacity: intro.promo,
         transform: [{ translateY: intro.promo.interpolate({ inputRange: [0, 1], outputRange: [18, 0] }) }, { scale: intro.promo.interpolate({ inputRange: [0, 1], outputRange: [0.96, 1] }) }] }]}>
         <TabbyBanner compact={compact}/>
-      </Animated.View>}
+      </Animated.View>
 
       <Animated.View style={[styles.sheet, wide && styles.sheetWide, tiny && { gap: space.sm }, { paddingBottom: Math.max(insets.bottom, space.lg) + (wide ? 0 : space.xs) },
         { opacity: intro.sheet, transform: [{ translateY: intro.sheet.interpolate({ inputRange: [0, 1], outputRange: [80, 0] }) }] }]}>
