@@ -10,13 +10,22 @@ import { Badge, Icon, Row, Txt } from './Primitives';
 import { useLayout } from './motion';
 import { useMemberAccess } from './MemberAccess';
 
-/** The approved Pillow Stays symbol and bilingual wordmark. */
+/**
+ * The approved Pillow Stays symbol and bilingual wordmark. The interface language leads:
+ * مخدة above "Pillow Stays" in Arabic, "Pillow Stays" above مخدة in English.
+ */
 export function PillowWordmark({ stacked = false }: { stacked?: boolean }) {
-  return <View accessible accessibilityRole="image" accessibilityLabel="مخدة Pillow Stays" style={{ flexDirection: stacked ? 'column' : 'row', alignItems: 'center', gap: stacked ? 2 : 6 }}>
+  const { language } = useLanguage();
+  const ar = language === 'ar';
+  const arabic = (size: number, line: number) => <Text accessible={false} allowFontScaling={!stacked}
+    style={{ fontFamily: fonts.bold, fontSize: size, lineHeight: line, color: color.textBrand, writingDirection: 'rtl' }}>مخدة</Text>;
+  const latin = (size: number, line: number, strong: boolean) => <Text accessible={false} allowFontScaling={!stacked}
+    style={{ fontFamily: strong ? 'ManropeBold' : 'ManropeMedium', fontSize: size, lineHeight: line, letterSpacing: strong ? 0 : .4, color: color.textBrand, writingDirection: 'ltr' }}>Pillow Stays</Text>;
+  return <View accessible accessibilityRole="image" accessibilityLabel={ar ? 'مخدة Pillow Stays' : 'Pillow Stays مخدة'} style={{ flexDirection: stacked ? 'column' : 'row', alignItems: 'center', gap: stacked ? 2 : 6 }}>
     <Image accessible={false} source={require('../../assets/pillow-symbol.png')} resizeMode="contain" style={{ width: stacked ? 67 : 32, height: stacked ? 51 : 32 }}/>
     <View style={{ alignItems: 'center' }}>
-      <Text accessible={false} allowFontScaling={!stacked} style={{ fontFamily: fonts.bold, fontSize: stacked ? 28 : 21, lineHeight: stacked ? 36 : 26, color: color.textBrand, writingDirection: 'rtl' }}>مخدة</Text>
-      <Text accessible={false} allowFontScaling={!stacked} style={{ fontFamily: 'ManropeMedium', fontSize: stacked ? 12 : 10, lineHeight: stacked ? 16 : 13, letterSpacing: .4, color: color.textBrand, writingDirection: 'ltr' }}>Pillow Stays</Text>
+      {ar ? <>{arabic(stacked ? 28 : 21, stacked ? 36 : 26)}{latin(stacked ? 12 : 10, stacked ? 16 : 13, false)}</>
+        : <>{latin(stacked ? 24 : 17, stacked ? 30 : 22, true)}{arabic(stacked ? 13 : 11, stacked ? 18 : 15)}</>}
     </View>
   </View>;
 }

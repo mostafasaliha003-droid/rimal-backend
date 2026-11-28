@@ -12,6 +12,7 @@ import type { IconName } from '../components/Primitives';
 import { useReducedMotion } from '../components/motion';
 import { haptic } from '../components/haptics';
 import { TabbyBanner } from '../components/TabbyPromo';
+import { TABBY_PROMO_ENABLED } from '../api/config';
 
 const native = Platform.OS !== 'web';
 const hovered = (state: PressableStateCallbackType) => Boolean((state as { hovered?: boolean }).hovered);
@@ -239,15 +240,19 @@ export default function WelcomeScreen() {
         accessibilityLabel={`${ar ? 'مخدة' : 'Pillow Stays'}. ${tagline}`}>
         <Emblem size={emblemSize} spread={compact ? 1.6 : 1.85} emblem={intro.emblem} ring={ring} float={loops.float} glow={loops.glow} orbit={loops.orbit}/>
         <View style={{ alignItems: 'center', marginTop: -emblemSize * (compact ? 0.16 : 0.24) }}>
-          <Animated.Text allowFontScaling={false} style={[styles.word, { fontSize: tiny ? 30 : compact ? 38 : 46, lineHeight: tiny ? 40 : compact ? 50 : 60 }, rise(intro.word)]}>مخدة</Animated.Text>
-          <View style={styles.letters}>
+          {/* The interface language leads: مخدة above PILLOW STAYS in Arabic, Pillow Stays above مخدة in English. */}
+          <Animated.Text allowFontScaling={false} style={[styles.word, !ar && styles.wordLatin,
+            ar ? { fontSize: tiny ? 30 : compact ? 38 : 46, lineHeight: tiny ? 40 : compact ? 50 : 60 } : { fontSize: tiny ? 26 : compact ? 32 : 40, lineHeight: tiny ? 34 : compact ? 42 : 52 },
+            rise(intro.word)]}>{ar ? 'مخدة' : 'Pillow Stays'}</Animated.Text>
+          {!ar && <Animated.Text allowFontScaling={false} style={[styles.subWord, { opacity: intro.letters }]}>مخدة</Animated.Text>}
+          {ar && <View style={styles.letters}>
             {letters.map((letter, index) => {
               const from = index * step;
               const value = intro.letters.interpolate({ inputRange: [from, from + 0.35, 1], outputRange: [0, 1, 1], extrapolate: 'clamp' });
               return <Animated.Text key={index} allowFontScaling={false} style={[styles.letter, { opacity: value,
                 transform: [{ translateY: value.interpolate({ inputRange: [0, 1], outputRange: [10, 0] }) }] }]}>{letter === ' ' ? '  ' : letter}</Animated.Text>;
             })}
-          </View>
+          </View>}
         </View>
         <Animated.View style={[{ paddingHorizontal: space.xl, maxWidth: wide ? 560 : 400 }, rise(intro.tagline)]}>
           <Text style={[styles.tagline, { fontFamily: ar ? fonts.medium : latinFonts.medium, fontSize: tiny ? 15 : compact ? 16.5 : 19, lineHeight: tiny ? 24 : compact ? 27 : 31 }]}>{tagline}</Text>
@@ -263,10 +268,10 @@ export default function WelcomeScreen() {
       </Animated.View>
 
       {/* Tabby's approved banner, in Tabby's light theme. */}
-      <Animated.View style={[styles.promo, wide && styles.promoWide, { opacity: intro.promo,
+      {TABBY_PROMO_ENABLED && <Animated.View style={[styles.promo, wide && styles.promoWide, { opacity: intro.promo,
         transform: [{ translateY: intro.promo.interpolate({ inputRange: [0, 1], outputRange: [18, 0] }) }, { scale: intro.promo.interpolate({ inputRange: [0, 1], outputRange: [0.96, 1] }) }] }]}>
         <TabbyBanner compact={compact}/>
-      </Animated.View>
+      </Animated.View>}
 
       <Animated.View style={[styles.sheet, wide && styles.sheetWide, tiny && { gap: space.sm }, { paddingBottom: Math.max(insets.bottom, space.lg) + (wide ? 0 : space.xs) },
         { opacity: intro.sheet, transform: [{ translateY: intro.sheet.interpolate({ inputRange: [0, 1], outputRange: [80, 0] }) }] }]}>
@@ -278,7 +283,7 @@ export default function WelcomeScreen() {
         {!tiny && <Animated.View testID="welcome-benefits" style={[styles.benefits, { flexDirection: ar ? 'row-reverse' : 'row' }, rise(intro.benefits, 10)]}>
           {benefits.map(item => <View key={item.label} style={styles.benefit}>
             <View style={styles.benefitIcon}><Icon name={item.icon} size={17} color={color.interactiveStrong}/></View>
-            <Text style={[styles.benefitText, { fontFamily: ar ? fonts.medium : latinFonts.medium }]} numberOfLines={2}>{item.label}</Text>
+            <Text style={[styles.benefitText, { fontFamily: ar ? fonts.medium : latinFonts.medium }, ar && { lineHeight: 21 }]} numberOfLines={2}>{item.label}</Text>
           </View>)}
         </Animated.View>}
         <View style={{ gap: space.sm }}>
@@ -302,6 +307,9 @@ const styles = StyleSheet.create({
     shadowColor: '#000', shadowOffset: { width: 0, height: 14 }, shadowOpacity: 0.4, shadowRadius: 28, elevation: 14 },
   word: { color: palette.cream, fontFamily: fonts.bold, writingDirection: 'rtl', textAlign: 'center', textShadowColor: 'rgba(20,10,28,0.55)', textShadowRadius: 18 },
   letters: { flexDirection: 'row', direction: 'ltr', marginTop: -4 },
+  wordLatin: { fontFamily: latinFonts.bold, writingDirection: 'ltr', letterSpacing: 0.2 },
+  subWord: { color: '#F1EAFF', fontFamily: fonts.bold, fontSize: 17, lineHeight: 24, writingDirection: 'rtl', textAlign: 'center', marginTop: -2,
+    textShadowColor: 'rgba(20,10,28,0.55)', textShadowRadius: 8 },
   letter: { color: '#F1EAFF', fontFamily: latinFonts.bold, fontSize: 13, lineHeight: 18, marginHorizontal: 2.2, textShadowColor: 'rgba(20,10,28,0.55)', textShadowRadius: 8 },
   tagline: { color: palette.white, textAlign: 'center', textShadowColor: 'rgba(20,10,28,0.6)', textShadowRadius: 12 },
   caption: { marginHorizontal: space.lg, marginBottom: space.xs, paddingHorizontal: space.sm, paddingVertical: 3, borderRadius: radius.pill,
@@ -316,5 +324,6 @@ const styles = StyleSheet.create({
   benefits: { justifyContent: 'space-between', gap: space.sm },
   benefit: { flex: 1, alignItems: 'center', gap: 6 },
   benefitIcon: { width: 38, height: 38, borderRadius: 19, alignItems: 'center', justifyContent: 'center', backgroundColor: color.bgSelected },
-  benefitText: { color: color.textBrand, fontSize: 12.5, lineHeight: 17, textAlign: 'center' },
+  // Full column width: a shrink-wrapped centred label lost its second Arabic line on Android.
+  benefitText: { color: color.textBrand, fontSize: 12.5, lineHeight: 17, textAlign: 'center', alignSelf: 'stretch' },
 });

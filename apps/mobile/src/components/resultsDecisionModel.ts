@@ -54,6 +54,11 @@ export function suggestedStayBudgets(hotels: readonly HotelSummary[], name: stri
 export function activeResultFilters(filters: ResultFilters): number {
   return Number(Boolean(filters.name.trim())) + Number(Boolean(filters.maxBudget.trim())) + Number(filters.stars.length > 0) + Number(Boolean(filters.freeCancel));
 }
+/** 0: photo and stars · 1: photo · 2: stars only · 3: neither. */
+export function recommendedTier(hotel: HotelSummary): number {
+  const photo = [hotel.imageUrl, ...(hotel.images || [])].some(uri => typeof uri === 'string' && uri.length > 0);
+  return (photo ? 0 : 2) + (starFacet(hotel) > 0 ? 0 : 1);
+}
 export function decideResults(hotels: readonly HotelSummary[], filters: ResultFilters, currency: string) {
   const budget = parseStayBudget(filters.maxBudget), query = searchable(filters.name);
   const selected = new Set(filters.stars.filter(value => Number.isInteger(value) && value >= 0 && value <= 5));
@@ -69,9 +74,12 @@ export function decideResults(hotels: readonly HotelSummary[], filters: ResultFi
   const freeCancelCount = starMatched.filter(offersFreeCancellation).length;
   const ranked = nameAndBudget.map((hotel, index) => ({ hotel, index }))
     .filter(({ hotel }) => (!selected.size || selected.has(starFacet(hotel))) && (!filters.freeCancel || offersFreeCancellation(hotel)));
+  // Recommended: stays with a photo first, then those with a star class; otherwise the supplier's order.
+  // A list that opens on blank tiles reads as an empty catalogue even when every price is real.
+  if (filters.sort === 'recommended') ranked.sort((left, right) => recommendedTier(left.hotel) - recommendedTier(right.hotel) || left.index - right.index);
   // Highest rating first; hotels without a supplied rating last; ties keep the supplier's order.
-  if (filters.sort === 'stars') ranked.sort((left, right) => (starFacet(right.hotel) - starFacet(left.hotel)) || left.index - right.index);
-  else if (filters.sort !== 'recommended') ranked.sort((left, right) => {
+  else if (filters.sort === 'stars') ranked.sort((left, right) => (starFacet(right.hotel) - starFacet(left.hotel)) || left.index - right.index);
+  else ranked.sort((left, right) => {
     const a = priceInCurrency(left.hotel.price, currency), b = priceInCurrency(right.hotel.price, currency);
     if (!a || !b) return a ? -1 : b ? 1 : left.index - right.index;
     const order = compareDecimalAmounts(a.amount, b.amount);

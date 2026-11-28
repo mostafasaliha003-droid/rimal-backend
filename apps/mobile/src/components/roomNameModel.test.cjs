@@ -46,3 +46,11 @@ test('RateHawk bed lines read in Arabic only when every part is understood', () 
   assert.equal(localizedBedding('full double bed, murphy bed', 'ar'), 'full double bed, murphy bed', 'Never half-translated');
   assert.equal(localizedBedding('سرير مزدوج', 'ar'), 'سرير مزدوج');
 });
+
+test('the supplier notes in a room name read as a tidy line in both languages', () => {
+  const { roomVariantNote } = load(path.resolve(__dirname, './roomNameModel.ts'));
+  assert.equal(roomVariantNote('smoking, bed type is subject to availability', 'en'), 'Smoking room · Bed type subject to availability');
+  assert.equal(roomVariantNote('smoking, bed type is subject to availability', 'ar'), 'للمدخنين · نوع السرير حسب التوفر');
+  assert.equal(roomVariantNote('city view, high floor', 'en'), 'City view · High floor');
+  assert.equal(roomVariantNote('unknown phrase', 'ar'), 'unknown phrase', 'untranslatable notes keep the supplier words');
+});

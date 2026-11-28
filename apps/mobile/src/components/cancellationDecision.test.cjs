@@ -50,7 +50,7 @@ test('unverifiable schedules stay unconfirmed instead of promising free cancella
     { startAt: '2026-12-09T20:00:00Z', endAt: null, amount: '100', currency: 'USD' }] });
   assert.equal(overlap.kind, 'unknown');
   assert.equal(overlap.freeUntil, null);
-  assert.equal(overlap.headline, 'Cost to cancel now is unconfirmed');
+  assert.equal(overlap.headline, 'Cancellation fee not confirmed yet · see Terms');
 });
 
 test('policy times use day-first dates and keep supplier seconds', () => {

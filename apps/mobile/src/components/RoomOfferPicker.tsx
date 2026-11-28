@@ -63,7 +63,8 @@ export default function RoomOfferPicker({ entries, selected, preferredKey, group
       const price = formatPrice(charge(offer.price)) || facts.price;
       const free = facts.decision.kind === 'free';
       const cancelTone = free ? color.success : facts.decision.nonRefundable ? color.danger : color.textPrimary;
-      const fees = facts.fees === rate.included ? null : facts.fees;
+      // "Local fees, if any" is the same for every rate: the rooms list states it once.
+      const fees = facts.fees === rate.included || facts.fees === rate.feesUnknown ? null : facts.fees;
       return <View key={entry.key} testID={entry.key === preferredKey && multiple ? 'lowest-reviewable-rate' : undefined}
         style={[styles.rate, active && multiple && styles.rateActive]}>
         <Pressable testID={`pick-rate-${number}`} accessibilityRole={multiple ? 'radio' : undefined} aria-checked={multiple ? active : undefined}

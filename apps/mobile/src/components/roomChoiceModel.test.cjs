@@ -84,7 +84,7 @@ test('visible cancellation summary stops at the verified free interval even with
   const summary = roomRateFacts(rate, 'en', Date.parse(firstEnd) - 1).cancellation;
   assert.ok(summary.includes(deviceClock(firstEnd) + ' your time'));
   assert.ok(!summary.includes(deviceClock(lastEnd)) && !summary.includes('37.01'));
-  assert.equal(roomRateFacts(rate, 'en', Date.parse(firstEnd)).cancellation, 'Cost to cancel now is unconfirmed');
+  assert.equal(roomRateFacts(rate, 'en', Date.parse(firstEnd)).cancellation, 'Cancellation fee not confirmed yet · see Terms');
   assert.equal(roomRateFacts(rate, 'en', Date.parse(lastEnd)).cancellation, 'Cancel now for USD 37.01');
 });
 
@@ -147,7 +147,7 @@ test('a missing or inconsistent policy never advertises a future saving; success
   assert.ok(detail.includes('USD 3.007') && !detail.includes(deviceClock(a)));
   assert.match(roomRateFacts(contiguous, 'ar', Date.parse(b)).decision.headline, /إذا ألغيت الآن ستدفع USD 3\.007/);
   const ambiguous = rate([period(null,b,'0'),period(a,null,'50')]);
-  assert.deepEqual(roomRateFacts(ambiguous,'en',now).decision, {kind:'unknown',headline:'Cost to cancel now is unconfirmed',detail:'',freeUntil:null,nonRefundable:false});
+  assert.deepEqual(roomRateFacts(ambiguous,'en',now).decision, {kind:'unknown',headline:'Cancellation fee not confirmed yet · see Terms',detail:'',freeUntil:null,nonRefundable:false});
   const fullStay = {...rate([period(null,null,'12.999')]), price:{currency:'USD',amount:'12.9990'}};
   const nonRefundable = roomRateFacts(fullStay,'ar',now).decision;
   assert.equal(nonRefundable.headline, 'غير قابل للاسترداد');

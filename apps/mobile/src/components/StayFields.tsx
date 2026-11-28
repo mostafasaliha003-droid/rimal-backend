@@ -4,11 +4,12 @@ import type { PressableStateCallbackType } from 'react-native';
 import type { GuestRoom, SearchCriteria } from '../types';
 import { useLanguage } from '../i18n';
 import { color, radius, space, touch } from '../theme';
-import { Badge, Icon, Row, Txt } from './Primitives';
+import { Icon, Row, Txt } from './Primitives';
 import { formatDay, formatStayRange, guestLine, nightsBetween, stayWords } from './format';
 import { useAppState } from './AppState';
 import CalendarPicker from './CalendarPicker';
-import { countryName, countryNameSecondary } from './CountryPicker';
+import { countryName, countryNameSecondary, countryShortName } from './CountryPicker';
+import { flagEmoji } from './flags';
 import GuestPicker from './GuestPicker';
 import { useLayout } from './motion';
 
@@ -69,7 +70,7 @@ export function DateFields({ checkin, checkout, error = false, onOpen }: {
         onPress={() => onOpen(field)} style={state => [styles.segment, invalid && styles.segmentError, (state.pressed || hovered(state)) && styles.segmentActive]}>
         <SegmentBody icon="calendar" caption={t(field)} error={invalid} placeholder={t('selectDate')}
           value={value ? formatDay(value, language, { weekday: true }) : ''}
-          aside={field === 'checkout' && nights !== null ? <Badge tone="info" icon="moon" label={words.nights(nights)}/> : undefined}/>
+          extra={field === 'checkout' && nights !== null ? words.nights(nights) : undefined}/>
       </Pressable>;
     })}
   </SegmentSplit>;
@@ -90,14 +91,18 @@ export function GuestsField({ guests, onOpen, error = false }: { guests: readonl
  * The guest's nationality, required before searching: RateHawk prices and books each rate for
  * the nationality of the guest who will stay, so it is chosen once here and carried to checkout.
  */
-export function NationalityField({ value, onOpen, error = false }: { value: string; onOpen: () => void; error?: boolean }) {
+export function NationalityField({ value, onOpen, onInfo, error = false }: { value: string; onOpen: () => void; onInfo?: () => void; error?: boolean }) {
   const { t, language } = useLanguage();
   const name = value ? countryName(value, language) : '';
+  // Flag and short name fit the half-width field ("🇦🇪 UAE" rather than "United Arab Emira…").
+  const shown = value ? `${flagEmoji(value)} ${countryShortName(value, language)}`.trim() : '';
+  const info = onInfo ? <Pressable testID="search-nationality-info" accessibilityRole="button" accessibilityLabel={t('residencyNote')}
+    hitSlop={10} onPress={onInfo}><Icon name="info" size={15} color={color.interactiveStrong}/></Pressable> : undefined;
   return <Pressable testID="search-nationality" accessibilityRole="button"
     accessibilityLabel={`${t('residency')}: ${name ? `${name} · ${countryNameSecondary(value, language)}` : t('residencyChoose')}`}
     accessibilityHint={t('residencyNote')} onPress={onOpen}
     style={state => [styles.segment, error && styles.segmentError, (state.pressed || hovered(state)) && styles.segmentActive]}>
-    <SegmentBody icon="globe" caption={t('residency')} error={error} value={name} placeholder={t('residencyChoose')}/>
+    <SegmentBody icon="globe" caption={t('residency')} error={error} value={shown} placeholder={t('residencyChoose')} aside={info}/>
   </Pressable>;
 }
 

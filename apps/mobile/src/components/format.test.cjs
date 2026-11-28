@@ -83,3 +83,17 @@ test('stay ranges read the way people say them, with the year only when needed',
   assert.match(arabic, /^21–24 \S+$/); assert.doesNotMatch(arabic, /[٠-٩]/);
   assert.equal(f.formatStayRange('bad', '2026-12-24', 'en', now), 'bad – 2026-12-24');
 });
+
+test('mixed Arabic and Latin supplier addresses keep each part in its own direction', () => {
+  const f = require('./format.ts');
+  assert.equal(f.isolatedLine('قرية جميرا 3624+835, Dubai', 'en'), '⁨قرية جميرا 3624+835⁩, ⁨Dubai⁩');
+  assert.equal(f.isolatedLine('Marina Walk, Dubai', 'en'), 'Marina Walk, Dubai', 'single-script text is untouched');
+  assert.equal(f.shortAddress('Al Barsha، البرشاء، Dubai', 'ar'), '⁨Al Barsha⁩، ⁨البرشاء⁩');
+});
+
+test('card addresses drop the country, postcodes and stray dashes', () => {
+  const f = require('./format.ts');
+  assert.equal(f.shortAddress('Marina Pinnacle, Dubai, United Arab Emirates, 00000', 'en'), 'Marina Pinnacle, Dubai');
+  assert.equal(f.shortAddress('Marina Quays, West Tower - Dubai -, United Arab Emirates', 'en'), 'Marina Quays, West Tower - Dubai');
+  assert.equal(f.shortAddress('Jumeirah Beach Road, Dubai, United Arab Emirates', 'en'), 'Jumeirah Beach Road, Dubai');
+});

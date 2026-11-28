@@ -81,9 +81,30 @@ export function formatStayRange(checkin: string, checkout: string, language: str
  * (the same for a whole list). Two-part addresses are kept whole; the full text stays the
  * accessible label wherever this is shown.
  */
+// The country is the same for the whole list, and postcodes say nothing on a card.
+const COUNTRY_PART = /^(united arab emirates|uae|u\.a\.e\.?|الإمارات العربية المتحدة|الامارات العربية المتحدة|الإمارات)$/iu;
 export function shortAddress(address: string | null | undefined, language: string): string {
-  const parts = (address || '').split(/\s*[,،]\s*/u).map(part => part.trim()).filter(Boolean);
-  return (parts.length > 2 ? parts.slice(0, -1) : parts).join(language === 'ar' ? '، ' : ', ');
+  const parts = (address || '').split(/\s*[,،]\s*/u)
+    .map(part => part.trim().replace(/^[\s\-–—]+|[\s\-–—]+$/gu, '').trim())
+    .filter(part => part && !COUNTRY_PART.test(part) && !/^\d{3,10}$/.test(part));
+  return isolateParts(parts.length > 2 ? parts.slice(0, -1) : parts, language);
+}
+
+const ARABIC = /\p{Script=Arabic}/u, LATIN = /\p{Script=Latin}/u;
+/**
+ * Supplier addresses mix Arabic and Latin parts ("قرية جميرا 3624+835, Dubai"). Joined as plain text,
+ * the bidirectional algorithm reorders them ("Dubai ,835+3624 قرية جميرا"). Each part of a mixed
+ * address is isolated (U+2068 … U+2069) so it keeps its own direction; single-script text is untouched.
+ */
+export function isolateParts(parts: readonly string[], language: string): string {
+  const separator = language === 'ar' ? '، ' : ', ';
+  const text = parts.join(' ');
+  if (!(ARABIC.test(text) && LATIN.test(text))) return parts.join(separator);
+  return parts.map(part => `\u2068${part}\u2069`).join(separator);
+}
+/** A comma-separated supplier line (address, region) made safe for mixed Arabic and Latin parts. */
+export function isolatedLine(text: string | null | undefined, language: string): string {
+  return isolateParts((text || '').split(/\s*[,،]\s*/u).map(part => part.trim()).filter(Boolean), language);
 }
 
 export function formatWeekday(value: string, language: string) {

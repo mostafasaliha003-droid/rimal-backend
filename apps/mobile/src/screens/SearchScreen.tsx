@@ -7,7 +7,7 @@ import { api, APP_ENV, authSession, COUNTRY_CODES, validateSearchCriteria } from
 import { useAuth } from '../auth';
 import type { SearchCriteria, Suggestion } from '../types';
 import { useLanguage } from '../i18n';
-import { color, elevation, fonts, layout, localizedFont, radius, space, touch, ui } from '../theme';
+import { color, elevation, fonts, layout, localizedFont, radius, space, ui } from '../theme';
 import { useAppState } from '../components/AppState';
 import BrandHeader from '../components/BrandHeader';
 import { hotelId } from '../api/validation';
@@ -28,7 +28,9 @@ import { ContinueSearchCard, UpcomingTripCard } from '../components/HomeCards';
 import ExploreHero, { EXPLORE_HERO_OVERLAP } from '../components/ExploreHero';
 import { resumeCriteria, resumeState } from '../components/lastSearchModel';
 import { todayDate } from '../components/calendarModel';
-import { formatDay, stayWords } from '../components/format';
+import { formatDay, isolatedLine, stayWords } from '../components/format';
+import { useToast } from '../components/Toast';
+import { currencyFlag } from '../components/flags';
 import { useLayout } from '../components/motion';
 
 type TravelDraft = Pick<SearchCriteria, 'checkin' | 'checkout' | 'guests' | 'residency'>;
@@ -68,6 +70,7 @@ export default function SearchScreen({ savedOnly = false }: { savedOnly?: boolea
   const preference = useCurrencyPreference();
   const currency = bookingCurrency(preference.currency, APP_ENV);
   const [currencyOpen, showCurrency] = useState(false);
+  const toast = useToast();
   const currencySource = preference.source === 'manual' ? (rtl ? 'اختيارك' : 'Your choice')
     : preference.source === 'network' ? (rtl ? 'حسب بلد الاتصال' : 'Network country')
     : preference.source === 'device' ? (rtl ? 'حسب إعداد الجهاز' : 'Device region')
@@ -245,7 +248,7 @@ export default function SearchScreen({ savedOnly = false }: { savedOnly?: boolea
                 onPress={() => { select(item); setQuery(item.name); setErrors(current => ({ ...current, destination: false })); Keyboard.dismiss(); }}
                 style={state => [styles.suggestion, (state.pressed || hovered(state)) && { backgroundColor: color.bgMuted }]}>
                 <Row><View style={styles.suggestionIcon}><Icon name={item.type === 'region' ? 'pin' : 'hotel'} color={color.interactiveStrong} size={18}/></View>
-                  <View style={{ flex: 1 }}><Txt kind="label">{item.name}</Txt>{item.subtitle && <Txt kind="caption">{item.subtitle}</Txt>}</View>
+                  <View style={{ flex: 1 }}><Txt kind="label">{item.name}</Txt>{item.subtitle && <Txt kind="caption">{isolatedLine(item.subtitle, language)}</Txt>}</View>
                   <Icon name="chevron" size={16} color={color.textSecondary}/></Row></Pressable>)}</View>)}
         </View>}
         <SegmentRule/>
@@ -254,7 +257,8 @@ export default function SearchScreen({ savedOnly = false }: { savedOnly?: boolea
       <SegmentRule/>
       <SegmentSplit>
         <GuestsField guests={guests} error={submitted && errors.guests} onOpen={() => { Keyboard.dismiss(); setGuestEditor({ source: state.criteria }); }}/>
-        <NationalityField value={residency} error={submitted && errors.residency} onOpen={() => { Keyboard.dismiss(); showNationality(true); }}/>
+        <NationalityField value={residency} error={submitted && errors.residency} onOpen={() => { Keyboard.dismiss(); showNationality(true); }}
+          onInfo={() => toast({ message: t('residencyNote'), icon: 'info' })}/>
       </SegmentSplit>
     </SegmentGroup>
     {destinationError && <Row style={{ gap: space.xs }}><Icon name="alertCircle" size={16} color={color.danger}/>
@@ -265,22 +269,26 @@ export default function SearchScreen({ savedOnly = false }: { savedOnly?: boolea
       <Txt accessibilityRole="alert" kind="small" style={{ color: color.danger, flex: 1 }}>{t('guestsError')}</Txt></Row>}
     {submitted && errors.residency && <Row style={{ gap: space.xs }}><Icon name="alertCircle" size={16} color={color.danger}/>
       <Txt accessibilityRole="alert" kind="small" style={{ color: color.danger, flex: 1 }}>{t('residencyError')}</Txt></Row>}
-    {!residency && !(submitted && errors.residency) && <Txt kind="caption">{t('residencyNote')}</Txt>}
-    <Row style={styles.quickRow} accessibilityLabel={rtl ? 'تواريخ سريعة' : 'Quick dates'}>
-      {(['tonight', 'tomorrow', 'nextWeek'] as const).map(kind => {
-        const dates = quickStayDates(kind); const chosen = dates.checkin === checkin && dates.checkout === checkout;
-        return <Chip size="sm" key={kind} testID={'quick-stay-' + kind} selected={chosen} accessibilityLabel={copy[kind]}
-          label={({ tonight: rtl ? 'الليلة' : 'Tonight', tomorrow: rtl ? 'غداً' : 'Tomorrow', nextWeek: rtl ? 'بعد 7 أيام' : 'In 7 days' })[kind]}
-          onPress={() => chooseQuickStay(kind)}/>;
-      })}
+    <Row style={styles.quickRow}>
+      <Row style={styles.quickDates} accessibilityLabel={rtl ? 'تواريخ سريعة' : 'Quick dates'}>
+        {(['tonight', 'tomorrow', 'nextWeek'] as const).map(kind => {
+          const dates = quickStayDates(kind); const chosen = dates.checkin === checkin && dates.checkout === checkout;
+          return <Chip size="sm" key={kind} testID={'quick-stay-' + kind} selected={chosen} accessibilityLabel={copy[kind]}
+            label={({ tonight: rtl ? 'الليلة' : 'Tonight', tomorrow: rtl ? 'غداً' : 'Tomorrow', nextWeek: rtl ? 'بعد 7 أيام' : 'In 7 days' })[kind]}
+            onPress={() => chooseQuickStay(kind)}/>;
+        })}
+      </Row>
+      {/* The payment currency is a small chip beside the dates: one tap to change, no full-width row. */}
+      <Pressable testID="search-currency" accessibilityRole="button"
+        accessibilityLabel={`${rtl ? 'عملة الدفع' : 'Payment currency'}: ${currencyName(preference.currency, language)} (${preference.currency}) · ${currencySource} · ${rtl ? 'تغيير' : 'Change'}`}
+        onPress={() => showCurrency(true)} hitSlop={6} style={state => [styles.currencyChip, (state.pressed || hovered(state)) && { backgroundColor: color.bgMuted }]}>
+        <Row style={{ gap: space.xxs + 1 }}>
+          <Txt accessible={false} style={{ fontSize: 14, lineHeight: 18 }}>{currencyFlag(preference.currency)}</Txt>
+          <Txt kind="label" style={{ color: color.interactiveStrong, fontSize: 13 }}>{preference.currency}</Txt>
+          <Icon name="chevronDown" size={14} color={color.interactiveStrong}/>
+        </Row>
+      </Pressable>
     </Row>
-    <Pressable testID="search-currency" accessibilityRole="button"
-      onPress={() => showCurrency(true)} style={state => [styles.currencyControl, (state.pressed || hovered(state)) && { backgroundColor: color.bgMuted }]}>
-      <Row style={{ gap: space.sm }}><Icon name="wallet" size={16} color={color.textSecondary}/>
-        <Txt kind="small" numberOfLines={1} accessibilityLabel={`${rtl ? 'عملة الدفع' : 'Payment currency'}: ${currencyName(preference.currency, language)} (${preference.currency}) · ${currencySource}`} style={{ flex: 1 }}>
-          {rtl ? 'الدفع بـ' : 'Pay in'} <Txt kind="label">{currencyName(preference.currency, language)} ({preference.currency})</Txt></Txt>
-        <Txt kind="caption" tone="link">{rtl ? 'تغيير' : 'Change'}</Txt></Row>
-    </Pressable>
     {preference.saveFailed && <Txt kind="small" accessibilityRole="alert">{rtl ? 'تعذّر حفظ العملة على الجهاز. ينطبق اختيارك على هذه الجلسة.' : 'Could not save your currency on this device. It applies for this session.'}</Txt>}
     <View testID="search-submit">
       <Button size="lg" icon={savedOnly ? 'check' : 'search'} disabled={!preference.ready} onPress={submit}
@@ -384,8 +392,9 @@ const styles = StyleSheet.create({
   suggestions: { borderRadius: radius.md, overflow: 'hidden', backgroundColor: color.bgSurface, ...elevation.raised },
   suggestion: { minHeight: 56, paddingHorizontal: space.md, paddingVertical: space.sm, justifyContent: 'center', borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: color.border },
   suggestionIcon: { width: 36, height: 36, borderRadius: radius.pill, backgroundColor: color.bgSelected, alignItems: 'center', justifyContent: 'center' },
-  quickRow: { gap: space.xs, flexWrap: 'wrap' },
-  currencyControl: { minHeight: touch.min - 4, paddingHorizontal: space.xs, justifyContent: 'center', borderRadius: radius.sm },
+  quickRow: { gap: space.xs, justifyContent: 'space-between', alignItems: 'center' },
+  quickDates: { gap: space.xs, flexWrap: 'wrap', flexShrink: 1 },
+  currencyChip: { minHeight: 32, paddingHorizontal: space.sm, borderRadius: radius.pill, borderWidth: 1, borderColor: color.border, justifyContent: 'center', backgroundColor: color.bgSurface },
   membership: { minHeight: 56, justifyContent: 'center', paddingHorizontal: space.md, paddingVertical: space.sm, borderRadius: radius.lg, backgroundColor: color.bgSelected },
   membershipIcon: { width: 40, height: 40, borderRadius: radius.pill, backgroundColor: color.bgSurface, alignItems: 'center', justifyContent: 'center' },
 });

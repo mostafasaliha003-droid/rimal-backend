@@ -14,6 +14,19 @@ export function countryName(code: string, language: string) {
   if (!names) return (code || '').toUpperCase();
   return language === 'ar' ? names[1] : names[0];
 }
+// Short forms for names too long for a half-width field; everything else keeps its full name.
+const SHORT_NAMES: Readonly<Record<string, readonly [string, string]>> = {
+  ae: ['UAE', 'الإمارات'], sa: ['Saudi Arabia', 'السعودية'], gb: ['UK', 'بريطانيا'], us: ['USA', 'أمريكا'],
+  ps: ['Palestine', 'فلسطين'], sy: ['Syria', 'سوريا'], ru: ['Russia', 'روسيا'], kr: ['South Korea', 'كوريا الجنوبية'],
+  cd: ['DR Congo', 'الكونغو الديمقراطية'], do: ['Dominican Rep.', 'الدومينيكان'], cf: ['C. African Rep.', 'أفريقيا الوسطى'],
+  ba: ['Bosnia', 'البوسنة'], va: ['Vatican', 'الفاتيكان'], tt: ['Trinidad', 'ترينيداد'], vc: ['St Vincent', 'سانت فنسنت'],
+  kn: ['St Kitts', 'سانت كيتس'], st: ['São Tomé', 'ساو تومي'], ag: ['Antigua', 'أنتيغوا'], pg: ['Papua NG', 'بابوا غينيا'],
+};
+/** A name that fits a half-width field: the usual short form for long names, otherwise the full name. */
+export function countryShortName(code: string, language: string) {
+  const short = SHORT_NAMES[code?.toLowerCase()];
+  return short ? (language === 'ar' ? short[1] : short[0]) : countryName(code, language);
+}
 /** The name in the other language, shown beside the main one. */
 export function countryNameSecondary(code: string, language: string) {
   const names = countryNames[code?.toLowerCase()];

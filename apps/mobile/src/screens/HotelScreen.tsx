@@ -20,7 +20,7 @@ import { buildRoomChoices, roomHotelId, type MealFacet, type RoomChoiceEntry, ty
 import MealPlanPicker from '../components/MealPlanPicker';
 import RoomComparison from '../components/RoomComparison';
 import RoomTypePicker, { type RoomTypeSelection } from '../components/RoomTypePicker';
-import { rateCopy } from '../components/roomRateFacts';
+import { rateCopy, roomRateFacts } from '../components/roomRateFacts';
 import { roomChoiceCopy } from '../components/roomChoiceCopy';
 import { StarRating } from '../components/HotelCard';
 import { StaySummaryBar, useStayEditor } from '../components/StayFields';
@@ -28,7 +28,7 @@ import { formatPrice, nightsBetween, occupancy, shortAddress, stayWords } from '
 import { useLayout, useReducedMotion } from '../components/motion';
 import { useToast } from '../components/Toast';
 import { useChargeMoney } from '../components/ChargeCurrency';
-import { localizedBedding, localizedRoomName } from '../components/roomNameModel';
+import { localizedBedding, localizedRoomName, roomVariantNote } from '../components/roomNameModel';
 import { hotelPreview, type HotelPreview } from '../components/hotelPreview';
 import GuestRatingBadge from '../components/GuestRatingBadge';
 import { shownRating } from '../components/guestRatingModel';
@@ -93,7 +93,7 @@ function RoomGroup({ now, group, criteria, onReview, reviewError, onRefresh, onE
       {active.offer.images.length > 0 && <HotelGallery key={active.key} images={active.offer.images} name={active.offer.name} room/>}
       <View style={{ gap: space.xxs }}>
         <Txt accessibilityRole="header" accessibilityLabel={shownName} kind="subheading">{title}</Txt>
-        {variant && <Txt kind="small" tone="primary">{variant}</Txt>}
+        {variant && <Txt kind="small" tone="primary">{roomVariantNote(variant, language)}</Txt>}
         <Row style={{ gap: space.md, flexWrap: 'wrap', rowGap: space.xxs }}>
           {bedding && <Row style={{ gap: space.xs }}><Icon name="bed" size={16} color={color.textSecondary}/><Txt kind="small" tone="primary">{localizedBedding(bedding, language)}</Txt></Row>}
           <Row style={{ gap: space.xs }}><Icon name="users" size={16} color={color.textSecondary}/>
@@ -150,6 +150,9 @@ function HotelContents({ hotel, hid, criteria, onRefresh }: { hotel: HotelDetail
   const now = useCancellationClock(cancellations);
   const model = useMemo(() => buildRoomChoices(hotel.offers, { currency: criteria.currency, query, meal, roomKey: roomType?.key, sort, freeOnly, now }),
     [hotel.offers, criteria.currency, query, meal, roomType, sort, freeOnly, now]);
+  // Said once above the rooms instead of on every rate: some rate leaves the local fees unspecified.
+  const unknownFees = useMemo(() => model.groups.some(group => group.entries.some(entry =>
+    roomRateFacts(entry.offer, language, now).fees === short.feesUnknown)), [model.groups, language, now, short]);
   const freeCount = useMemo(() => buildRoomChoices(hotel.offers, { currency: criteria.currency, freeOnly: true, now }).matchingOffers, [hotel.offers, criteria.currency, now]);
   const clear = () => { setRoomType(null); setQuery(''); setMeal({ kind: 'all' }); setFreeOnly(false); setSort('original'); };
   const review = (entry: RoomChoiceEntry) => {
@@ -248,7 +251,11 @@ function HotelContents({ hotel, hid, criteria, onRefresh }: { hotel: HotelDetail
           {model.groups.length === 0 ? <View style={{ gap: space.md }}><StatePanel icon="filter" title={copy.noMatch} body={copy.noMatchBody}/>
             {freeOnly && <Button variant="secondary" icon="close" title={ar ? 'إظهار العروض غير القابلة للإلغاء مجاناً أيضاً' : 'Also show rates without free cancellation'} onPress={() => setFreeOnly(false)}/>}
             <Button variant="quiet" title={copy.clear} onPress={clear}/></View>
-            : <>{model.groups.slice(0, groupLimit).map(group => <RoomGroup key={group.key} group={group} now={now} selected={selected} criteria={criteria}
+            : <>{unknownFees && <Row testID="rooms-local-fees" style={{ gap: space.xs, alignItems: 'flex-start' }}>
+                <View style={{ paddingTop: 2 }}><Icon name="info" size={15} color={color.textSecondary}/></View>
+                <Txt kind="caption" style={{ flex: 1 }}>{ar ? 'قد تُفرض رسوم محلية تُدفع في الفندق، مثل درهم السياحة في دبي. تظهر في شروط كل عرض عند توفرها.'
+                  : 'Local fees may be due at the property, such as Dubai’s Tourism Dirham. Each rate’s Terms show them when supplied.'}</Txt></Row>}
+              {model.groups.slice(0, groupLimit).map(group => <RoomGroup key={group.key} group={group} now={now} selected={selected} criteria={criteria}
               chosenKey={chosenByRoom[group.key] ?? null} choose={key => setChosenByRoom(previous => ({ ...previous, [group.key]: key }))}
               showCompare={model.totalOffers > 1} onToggle={toggleComparison}
               onReview={review} reviewError={reviewError} onRefresh={onRefresh} onEditSearch={() => router.push('/')}/>)}

@@ -202,3 +202,24 @@ export function localizedBedding(text: string, language: string): string {
   const parts = text.split(',').map(part => note(part));
   return parts.every(Boolean) ? parts.join('، ') : text;
 }
+
+// The supplier's room notes in plain English ("smoking, bed type is subject to availability").
+const NOTES_EN: Readonly<Record<string, string>> = {
+  smoking: 'Smoking room', 'non-smoking': 'Non-smoking', 'bed type is subject to availability': 'Bed type subject to availability',
+  'no window': 'No window', 'no windows': 'No windows', 'shared bathroom': 'Shared bathroom', 'private bathroom': 'Private bathroom',
+};
+
+/**
+ * The notes in a room name's brackets as a tidy line: each note translated or capitalised, joined
+ * with " · ". Arabic notes are translated only when understood; otherwise the supplier's words stay.
+ */
+export function roomVariantNote(text: string, language: string): string {
+  if (typeof text !== 'string' || !text.trim()) return '';
+  const parts = text.split(/[,،]/).map(part => part.trim().replace(/\s+/g, ' ')).filter(Boolean);
+  if (language === 'ar') {
+    if (/\p{Script=Arabic}/u.test(text)) return parts.join(' · ');
+    const translated = parts.map(part => note(part));
+    return translated.every(Boolean) ? translated.join(' · ') : text;
+  }
+  return parts.map(part => NOTES_EN[part.toLowerCase()] ?? part.charAt(0).toUpperCase() + part.slice(1)).join(' · ');
+}

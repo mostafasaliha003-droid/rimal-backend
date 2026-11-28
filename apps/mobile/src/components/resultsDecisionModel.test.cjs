@@ -85,3 +85,11 @@ test('top picks come from listed hotels only: best value, top rated and lowest p
   assert.deepEqual(topPicks([stay(1, '100')], 'USD', ratings), []);
   assert.deepEqual(topPicks(hotels, 'USD', new Map()), []);
 });
+
+test('Recommended lists stays with a photo first, then those with a star class, keeping the supplier order within each', () => {
+  const withPhoto = (h, url) => ({ ...h, imageUrl: url });
+  const hotels = [hotel(1, '10', 0), withPhoto(hotel(2, '20', 0), 'https://cdn.example/2.jpg'), hotel(3, '30', 4),
+    withPhoto(hotel(4, '40', 5), 'https://cdn.example/4.jpg'), { ...hotel(5, '50', 0), images: ['https://cdn.example/5.jpg'] }];
+  assert.deepEqual(decideResults(hotels, emptyResultFilters(), 'USD').hotels.map(h => h.hid), [4, 2, 5, 3, 1]);
+  assert.deepEqual(decideResults(hotels, { ...emptyResultFilters(), sort: 'lowPrice' }, 'USD').hotels.map(h => h.hid), [1, 2, 3, 4, 5], 'price sorts are unchanged');
+});

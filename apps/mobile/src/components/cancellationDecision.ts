@@ -58,7 +58,8 @@ export function cancellationDecision(model: CancellationPresentation, language: 
   const amount = describeFee(model.fee);
   const headline = model.kind === 'free' ? (arabic ? 'الإلغاء مجاني الآن' : 'Free to cancel now')
     : model.kind === 'fee' && amount ? (arabic ? `إذا ألغيت الآن ستدفع ${amount}` : `Cancel now for ${amount}`)
-      : (arabic ? 'تكلفة الإلغاء الآن غير مؤكدة' : 'Cost to cancel now is unconfirmed');
+      // Calm and actionable: the hotel has not confirmed the fee; the full terms say what is known.
+      : (arabic ? 'رسوم الإلغاء لم تُؤكَّد بعد · راجع الشروط' : 'Cancellation fee not confirmed yet · see Terms');
   const decision: CancellationDecision = { kind: model.kind, headline, detail: '', freeUntil: null, nonRefundable: false };
   if (model.kind === 'unknown') return decision;
   const periods = [...model.periods].sort((a,b) => (a.startTime ?? -Infinity) - (b.startTime ?? -Infinity));
