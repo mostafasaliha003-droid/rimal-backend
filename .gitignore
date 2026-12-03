@@ -15,3 +15,6 @@ data/filters.json.tmp
 npm-debug.log*
 *.log
 .DS_Store
+
+# HyperGuest certification evidence (booking data; share by hand, never commit)
+hyperguest-certification-logs/
