@@ -20,6 +20,7 @@ import type { CheckoutQuoteView, CheckoutSelection } from '../components/checkou
 import { carryFamilyName, createTravelerDraft, validateTravelerDraft, type TravelerError } from '../components/checkoutTravelerModel';
 import { ActionBar, Badge, Button, Card, DisclosureMark, Divider, Field, Icon, InfoRow, Notice, Row, Sheet, StatePanel, TextLink, Txt } from '../components/Primitives';
 import Taxes from '../components/Taxes';
+import HotelRemarks from '../components/HotelRemarks';
 import Cancellation from '../components/Cancellation';
 import { useChargeCurrency, useChargeMoney } from '../components/ChargeCurrency';
 import { mealDescription, rateCopy, roomRateFacts } from '../components/roomRateFacts';
@@ -241,6 +242,7 @@ function CheckoutSummary({ selection, offer, amount, showAmount = true }: { sele
       <View style={{ flex: 1, minWidth: 0 }}><InfoRow icon="hotel"><Txt kind="small" tone="primary">{fees ? (ar ? `يُدفع في الفندق (غير مشمول): ${fees}` : `Due at the hotel (not included): ${fees}`) : (ar ? 'الضرائب والرسوم مشمولة' : 'Taxes and fees included')}</Txt></InfoRow></View>
       <TextLink testID="checkout-fees-details" title={ar ? 'التفاصيل' : 'Details'} label={ar ? 'الضرائب والرسوم' : 'Taxes and fees'} onPress={() => setSheet('fees')}/>
     </Row>
+    <HotelRemarks remarks={offer.remarks} testID="checkout-remarks"/>
     {showAmount && <><Divider/><Row style={{ justifyContent: 'space-between', alignItems: 'baseline', gap: space.md }}>
       <Txt kind="label" tone="primary" style={{ flexShrink: 1 }}>{copy.charge}</Txt>
       <Txt testID="checkout-amount" kind="subheading" style={{ writingDirection: 'ltr' }}>{formatPrice(amount) || copy.offer}</Txt>

@@ -15,6 +15,8 @@ export interface BookingHistoryItem {
   supplierStatus: string | null;
   statusKind: BookingHistoryStatus;
   price: Money | null;
+  /** The hotel's own remarks (HyperGuest bookings), shown again after booking. */
+  remarks?: string[];
 }
 
 type RecordValue = Record<string, unknown>;
@@ -87,6 +89,8 @@ export function normalizeBookingHistory(value: unknown): BookingHistoryItem[] {
       reference, hotelName: text(item.hotelName, 256), hotelNameAr: arabicName(item.hotelNameAr), roomName: text(item.roomType, 256),
       checkin, checkout, recordedStatus, supplierStatus,
       statusKind: statusKind(recordedStatus, supplierStatus), price: customerPrice(item),
+      ...((remarks => remarks.length ? { remarks } : {})((Array.isArray(item.supplierRemarks) ? item.supplierRemarks : [])
+        .flatMap(value => { const line = text(typeof value === 'string' ? value.replace(/\s*[\r\n]+\s*/g, ' · ') : value, 1000); return line ? [line] : []; }).slice(0, 20))),
     };
   });
 }

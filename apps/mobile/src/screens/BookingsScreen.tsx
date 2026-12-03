@@ -16,6 +16,7 @@ import {
   type TripBucket, type TripFilter, type TripRow,
 } from '../components/tripsModel';
 import VoucherButton from '../components/VoucherButton';
+import HotelRemarks from '../components/HotelRemarks';
 import { tripsCopy } from './tripsCopy';
 import { localizedRoomName } from '../components/roomNameModel';
 import { useLayout } from '../components/motion';
@@ -103,6 +104,7 @@ function BookingCard({ row, today }: { row: TripRow; today: string }) {
       </Row>
       {expanded && <View style={styles.more}>
         {booking.roomName && <InfoRow icon="bed"><Txt kind="small" tone="primary">{localizedRoomName(booking.roomName, language)}</Txt></InfoRow>}
+        <HotelRemarks remarks={booking.remarks} testID={`trip-remarks-${booking.reference}`}/>
         {!!weekdays && <InfoRow icon="calendar"><Txt kind="small">{weekdays}</Txt></InfoRow>}
         {!urgent && <Txt kind="small">{statusText.body}</Txt>}
         <Row style={{ gap: space.lg, flexWrap: 'wrap', rowGap: space.xs }}>

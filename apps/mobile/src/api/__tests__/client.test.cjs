@@ -754,3 +754,18 @@ test('the inbox shows a cancelled booking as its own notice and still drops unkn
   request.captureSessionToken = async () => 'session';
   assert.deepEqual((await ownedNotices(request)).map(row => row.event), ['cancelled', 'confirmed']);
 });
+
+test('HyperGuest rates: their photo host, remarks and h-hg1/p-hg1 hashes go through the same room flow', async () => {
+  assert.deepEqual(adapters.images('https://hg-static.hyperguest.com/19912/images/image_1813792_original.jpg'),
+    ['https://hg-static.hyperguest.com/19912/images/image_1813792_original.jpg']);
+  assert.deepEqual(adapters.images('https://hg-static.hyperguest.com.evil.test/x.jpg', 'http://hg-static.hyperguest.com/x.jpg'), []);
+  const hyperguestRate = hash => ({ ...rate(hash), remarks: ['General message shown before and after booking', '  ', 7, 'Breakfast extra 17'] });
+  const selected = adapters.normalizeOffers([{ ...hyperguestRate('h-hg1-abc'), offer_context: 'signed.hotelpage' }])[0];
+  assert.deepEqual(selected.remarks, ['General message shown before and after booking', 'Breakfast extra 17']);
+  assert.equal(adapters.normalizeOffers([rate()])[0].remarks, undefined, 'RateHawk rates carry no remarks field');
+  const api = createApiClient(createTransport({ environment: 'staging', fetcher: async () => response({ success: true,
+    hotels: [{ hid: 9000019912, rates: [hyperguestRate('p-hg1-def')] }], prebook_context: 'signed.prebook' }) }));
+  const result = await api.prebook(9000019912, selected);
+  assert.equal(result.offer.bookHash, 'p-hg1-def');
+  assert.deepEqual(result.offer.remarks, selected.remarks);
+});

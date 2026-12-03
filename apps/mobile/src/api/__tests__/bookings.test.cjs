@@ -111,3 +111,13 @@ test('the Arabic catalogue name is shown in Arabic; the booked English name stay
   assert.equal(normalize(row({ hotelNameAr: 'Not Arabic' })).hotelNameAr, null);
   assert.equal(normalize(row({ hotelNameAr: 'فندق\u202e' })).hotelNameAr, null);
 });
+
+test('HyperGuest bookings keep the hotel remarks for the trip details; others have none', () => {
+  const [hyperguest, ratehawk] = normalizeBookingHistory({ success: true, bookings: [
+    { bookingReference: 'hg-1', hotelName: 'Certification Property', status: 'active', supplierStatus: 'CONFIRMED',
+      supplierRemarks: ['General message shown before and after booking', 'Test Policy 2\nBreakfast extra 17', '', 42, 'x'.repeat(1001)] },
+    { bookingReference: 'rh-1', hotelName: 'Hotel', status: 'active', supplierStatus: 'CONFIRMED' }
+  ] });
+  assert.deepEqual(hyperguest.remarks, ['General message shown before and after booking', 'Test Policy 2 · Breakfast extra 17']);
+  assert.equal(ratehawk.remarks, undefined);
+});

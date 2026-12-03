@@ -43,7 +43,9 @@ function imageUrl(value: string): string | null {
       url.pathname = url.pathname.replace(/^\/t\/640x480\//i, '/t/' + size + '/');
     }
     if (url.protocol !== 'https:'
-      || !/(^|\.)(worldota\.net|ratehawk\.net|ostrovok\.ru|remalbookings\.com|rimal-api(?:-staging)?\.onrender\.com)$/.test(url.hostname)) return null;
+      || !/(^|\.)(worldota\.net|ratehawk\.net|ostrovok\.ru|remalbookings\.com|rimal-api(?:-staging)?\.onrender\.com)$/.test(url.hostname)
+        // HyperGuest's own image host (HyperGuest hotels).
+        && url.hostname !== 'hg-static.hyperguest.com') return null;
     return url.href;
   } catch { return null; }
 }
@@ -131,6 +133,8 @@ export function normalizeOffers(value: unknown, hotel: unknown = {}): RoomOffer[
     const bedding = label(object(rate.room_data_trans).bedding_type);
     const mealData = object(rate.meal_data);
     const meal = label(mealData.value) || label(rate.meal);
+    const remarks = array(rate.remarks).filter((text): text is string => typeof text === 'string' && Boolean(text.trim()))
+      .slice(0, 20).map(text => text.trim().slice(0, 1000));
     return [{ id: `${rate.book_hash}:${index}`, name, bookHash: rate.book_hash, ...(key ? { roomIdentity: key } : {}),
       ...(typeof rate.offer_context === 'string' && rate.offer_context.length <= 131072 ? { offerContext: rate.offer_context } : {}),
       price: customerPrice(rate), ...(meal ? { meal } : {}),
@@ -144,7 +148,7 @@ export function normalizeOffers(value: unknown, hotel: unknown = {}): RoomOffer[
         return { name: label(tax.name), amount, currency_code: currency(tax.currency_code),
           included_by_supplier: typeof tax.included_by_supplier === 'boolean' ? tax.included_by_supplier : null };
       }),
-      cancellation: cancellationTerms(payment) }];
+      cancellation: cancellationTerms(payment), ...(remarks.length ? { remarks } : {}) }];
   });
 }
 function cheapest(value: unknown, code: string): Money | null {

@@ -11,6 +11,7 @@ import HotelGallery from './HotelGallery';
 import { Button, Icon, Row, Txt, DisclosureMark } from './Primitives';
 import { mealPlanTitle, rateCopy, roomRateFacts } from './roomRateFacts';
 import Taxes from './Taxes';
+import HotelRemarks from './HotelRemarks';
 import { localizedBedding, localizedRoomName } from './roomNameModel';
 
 interface OfferTermsProps { offer: RoomOffer; visible: boolean; onClose: () => void; now: number; roomName: string }
@@ -59,6 +60,7 @@ function TermsContent({ offer, now, roomName, onClose }: OfferTermsProps) {
             <Row style={styles.meal}><Icon name="meal" size={15} color={colors.pistachio}/><Txt kind="label" style={styles.included}>{facts.meal}</Txt></Row>
             {offer.bedding && <Row style={styles.meal}><Icon name="bed" size={15} color={colors.pistachio}/><Txt kind="small" style={styles.included}>{localizedBedding(offer.bedding, language)}</Txt></Row>}
           </View>
+          <HotelRemarks remarks={offer.remarks} testID="offer-terms-remarks"/>
           <Row style={styles.sections}>
             {(['cancellation','fees'] as const).map(key => <Pressable key={key} testID={'offer-terms-' + key}
               accessibilityRole="button" accessibilityState={{ selected: section === key }} aria-pressed={section === key} onPress={() => setSection(key)}

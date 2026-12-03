@@ -22,6 +22,8 @@ export interface RoomOffer {
   id: string; name: string; bookHash: string; offerContext?: string; roomIdentity?: string;
   price: Money | null; meal?: string; noChildMeal?: true; bedding?: string; paymentType?: 'deposit'; images: string[]; taxes: Tax[];
   cancellation: { freeUntil: string | null; policies: CancellationInterval[]; freeUntilInvalid?: true; incomplete?: true };
+  /** The hotel's own remarks (HyperGuest rates), shown before and after booking. */
+  remarks?: string[];
 }
 export interface HotelSummary {
   hid: number; id: string; name: string; address?: string; stars?: number;
