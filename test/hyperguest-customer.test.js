@@ -14,7 +14,7 @@ const checkoutBooking = require('../services/hyperguestCheckoutBooking');
 const suppliers = require('../services/checkoutSuppliers');
 const postBooking = require('../services/postBookingService');
 
-const ENV = { PAYMENT_BOOKING_ENCRYPTION_KEY: KEY, HYPERGUEST_API_TOKEN: 'test-token-0123456789abcdef', HYPERGUEST_ENABLED: 'true' };
+const ENV = { PAYMENT_BOOKING_ENCRYPTION_KEY: KEY, HYPERGUEST_API_TOKEN: 'test-token-0123456789abcdef', HYPERGUEST_ENABLED: 'true', PRIVATE_MEMBERSHIP_ENABLED: 'true' };
 
 function offer({ roomId = 1, ratePlanId = 10, pax = { adults: 2, children: [] }, net = 100, bar = null, displayNet = net, rate = 1,
     currency = 'USD', displayCurrency = currency, policies = [], nonRefundable = false, board = 'BB', available = 5 } = {}) {
@@ -35,6 +35,8 @@ test('HyperGuest hotel IDs live in their own range and never collide with RateHa
     assert.equal(catalog.isHyperguestHid(10004834), false);
     assert.equal(catalog.isHyperguestHid(9000000000), false);
     assert.equal(catalog.hyperguestEnabled({ HYPERGUEST_ENABLED: 'true' }), false, 'no token, not enabled');
+    assert.equal(catalog.hyperguestEnabled(ENV), true);
+    assert.equal(catalog.hyperguestEnabled({ ...ENV, PRIVATE_MEMBERSHIP_ENABLED: 'false' }), false, 'never without the sign-in gate');
     assert.equal(catalog.hyperguestBookingEnabled(ENV), false, 'booking has its own switch');
     assert.deepEqual(catalog.configuredPropertyIds({}), [19912]);
     assert.deepEqual(catalog.configuredPropertyIds({ HYPERGUEST_ENV: 'live', HYPERGUEST_PROPERTY_IDS: '5, 6,x' }), [5, 6]);

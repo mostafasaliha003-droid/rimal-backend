@@ -1,6 +1,6 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { provisionReviewAccount } = require('./services/reviewAccount');
+const { provisionReviewAccount, provisionReviewAccounts } = require('./services/reviewAccount');
 
 const HASH = '$2b$12$' + 'a'.repeat(53);
 function models() {
@@ -49,4 +49,15 @@ test('refuses live payments, plain-text passwords and malformed emails', async (
         assert.equal((await provisionReviewAccount({ ...m, env: { ...env, ...bad }, log })).status, 'invalid_configuration');
         assert.equal(m.users.length, 0);
     }
+});
+
+test('a second reviewer (REVIEW_ACCOUNT_2_*) gets its own approved account beside the first', async () => {
+    const m = models(), log = () => {};
+    const both = { ...env, REVIEW_ACCOUNT_2_EMAIL: 'second@example.com', REVIEW_ACCOUNT_2_PASSWORD_HASH: '$2b$12$' + 'b'.repeat(53), REVIEW_ACCOUNT_2_NAME: 'Supplier reviewer' };
+    assert.deepEqual(await provisionReviewAccounts({ ...m, env: both, log }), { REVIEW_ACCOUNT: 'ready', REVIEW_ACCOUNT_2: 'ready' });
+    assert.deepEqual(m.users.map(user => [user.email, user.name]), [['reviewer@example.com', 'App reviewer'], ['second@example.com', 'Supplier reviewer']]);
+    assert.deepEqual(m.apps.map(app => app.status), ['approved', 'approved']);
+    assert.deepEqual(await provisionReviewAccounts({ ...models(), env: { ZIINA_TEST_MODE: 'true' }, log }), {});
+    assert.deepEqual(await provisionReviewAccounts({ ...models(), env: { ...both, ZIINA_TEST_MODE: 'false' }, log }),
+        { REVIEW_ACCOUNT: 'refused_live_payments', REVIEW_ACCOUNT_2: 'refused_live_payments' });
 });

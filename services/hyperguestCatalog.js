@@ -36,8 +36,11 @@ function tokenConfigured(env) {
 }
 
 // HyperGuest is only offered to guests when it is switched on and has a token.
+// HyperGuest prices are for signed-in members only (CUG). Every rate endpoint is
+// behind the private-membership gate (membershipAccessGate), so HyperGuest also
+// switches itself off if that gate is ever turned off.
 function hyperguestEnabled(env = process.env) {
-    return env.HYPERGUEST_ENABLED === 'true' && tokenConfigured(env);
+    return env.HYPERGUEST_ENABLED === 'true' && env.PRIVATE_MEMBERSHIP_ENABLED === 'true' && tokenConfigured(env);
 }
 
 // Booking needs the search switch plus its own switch; development tokens stay

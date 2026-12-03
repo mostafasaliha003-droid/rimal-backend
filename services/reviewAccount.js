@@ -9,26 +9,29 @@ const crypto = require('node:crypto');
  * It runs only while Ziina is in test mode, so a reviewer can never make a real charge, and it
  * gives the account an approved membership so the reviewer can search and book in the sandbox.
  * Removing the variables stops provisioning; it does not delete the account.
+ * More reviewers use numbered slots with the same three names: REVIEW_ACCOUNT_2_EMAIL,
+ * REVIEW_ACCOUNT_2_PASSWORD_HASH, REVIEW_ACCOUNT_2_NAME (up to REVIEW_ACCOUNT_5_*).
  */
 const EDITOR = 'review-account';
 const BCRYPT = /^\$2[aby]\$\d\d\$[./A-Za-z0-9]{53}$/;
 const EMAIL = /^[^\s@]{1,64}@[^\s@]+\.[^\s@]{2,}$/;
+const SLOTS = ['REVIEW_ACCOUNT', 'REVIEW_ACCOUNT_2', 'REVIEW_ACCOUNT_3', 'REVIEW_ACCOUNT_4', 'REVIEW_ACCOUNT_5'];
 
 async function provisionReviewAccount({ UserModel, Application = require('../models/MembershipApplication'),
-    Audit = require('../models/MembershipAudit'), env = process.env, log = console.log } = {}) {
-    const email = String(env.REVIEW_ACCOUNT_EMAIL || '').trim().toLowerCase();
-    const hash = String(env.REVIEW_ACCOUNT_PASSWORD_HASH || '').trim();
+    Audit = require('../models/MembershipAudit'), env = process.env, log = console.log, slot = 'REVIEW_ACCOUNT' } = {}) {
+    const email = String(env[`${slot}_EMAIL`] || '').trim().toLowerCase();
+    const hash = String(env[`${slot}_PASSWORD_HASH`] || '').trim();
     if (!email && !hash) return { status: 'not_configured' };
     if (env.ZIINA_TEST_MODE !== 'true') {
-        log('[review-account] skipped: only available while Ziina is in test mode');
+        log(`[review-account] ${slot} skipped: only available while Ziina is in test mode`);
         return { status: 'refused_live_payments' };
     }
     const realm = env.RIMAL_AUTH_REALM;
     if (!EMAIL.test(email) || email.length > 254 || !BCRYPT.test(hash) || typeof realm !== 'string' || !realm) {
-        log('[review-account] skipped: invalid configuration');
+        log(`[review-account] ${slot} skipped: invalid configuration`);
         return { status: 'invalid_configuration' };
     }
-    const name = String(env.REVIEW_ACCOUNT_NAME || 'App reviewer').trim().slice(0, 160) || 'App reviewer';
+    const name = String(env[`${slot}_NAME`] || 'App reviewer').trim().slice(0, 160) || 'App reviewer';
     const user = await UserModel.findOneAndUpdate({ email },
         { $set: { password: hash, name }, $setOnInsert: { email, phone: '', points: 0 } },
         { upsert: true, new: true, setDefaultsOnInsert: true }).lean();
@@ -46,8 +49,19 @@ async function provisionReviewAccount({ UserModel, Application = require('../mod
         await Audit.create({ applicationId: String(application._id), realm, actor: EDITOR, role: 'system',
             event: 'approved', kind: 'review_account', revision: application.revision });
     }
-    log(`[review-account] ready: membership=${application?.status || 'unknown'}`);
+    log(`[review-account] ${slot} ready: membership=${application?.status || 'unknown'}`);
     return { status: 'ready', membership: application?.status };
 }
 
-module.exports = { provisionReviewAccount };
+// Every configured slot, one after the other.
+async function provisionReviewAccounts(options = {}) {
+    const env = options.env || process.env;
+    const results = {};
+    for (const slot of SLOTS) {
+        if (!env[`${slot}_EMAIL`] && !env[`${slot}_PASSWORD_HASH`]) continue;
+        results[slot] = (await provisionReviewAccount({ ...options, env, slot })).status;
+    }
+    return results;
+}
+
+module.exports = { provisionReviewAccount, provisionReviewAccounts, SLOTS };

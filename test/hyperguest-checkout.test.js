@@ -10,7 +10,7 @@ const mongoose = require('mongoose');
 
 const KEY = 'b'.repeat(64);
 const ENV = {
-    PAYMENT_BOOKING_ENCRYPTION_KEY: KEY, HYPERGUEST_API_TOKEN: 'fixture-hyperguest-token', HYPERGUEST_ENABLED: 'true',
+    PAYMENT_BOOKING_ENCRYPTION_KEY: KEY, HYPERGUEST_API_TOKEN: 'fixture-hyperguest-token', HYPERGUEST_ENABLED: 'true', PRIVATE_MEMBERSHIP_ENABLED: 'true',
     HYPERGUEST_BOOKING_ENABLED: 'true', ZIINA_TEST_MODE: 'true', RIMAL_AUTH_REALM: 'fixture-staging'
 };
 

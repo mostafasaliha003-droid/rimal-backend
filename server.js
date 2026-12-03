@@ -1404,7 +1404,7 @@ mongoose.connection.once('connected', () => {
         .then(result => { if (result.synced) logger.info('HyperGuest properties synced', result); })
         .catch(error => logger.warn('HyperGuest property sync failed', { error: error.code || error.message }));
     // Staging-only reviewer sign-in (see services/reviewAccount.js); does nothing unless configured.
-    require('./services/reviewAccount').provisionReviewAccount({ UserModel: User })
+    require('./services/reviewAccount').provisionReviewAccounts({ UserModel: User })
         .catch(error => logger.warn('Review account provisioning failed', { error: error.message }));
     if (process.env.CHECKOUT_DIAGNOSTICS !== 'off') {
         setTimeout(() => {

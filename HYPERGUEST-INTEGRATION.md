@@ -21,7 +21,7 @@ HyperGuest is a hotel supplier next to RateHawk and Hotelbeds. Contact: Reshma P
 | Variable | Meaning |
 |---|---|
 | `HYPERGUEST_API_TOKEN` | Required. Never log or commit it. |
-| `HYPERGUEST_ENABLED` | `true` shows HyperGuest hotels and rates to guests. Off by default. |
+| `HYPERGUEST_ENABLED` | `true` shows HyperGuest hotels and rates to signed-in members. Off by default. Also needs `PRIVATE_MEMBERSHIP_ENABLED=true`: every search, hotel page and prebook endpoint is behind the membership sign-in gate, and HyperGuest stays off without it, so no HyperGuest price can be fetched signed out (CUG). |
 | `HYPERGUEST_BOOKING_ENABLED` | `true` lets guests pay for and cancel HyperGuest rooms. Off by default. |
 | `HYPERGUEST_ENV` | `development` (default) or `live`. In development, pre-book and booking only work for the certification property. |
 | `HYPERGUEST_CERTIFICATION_PROPERTY_IDS` | Default `19912`. In development these are also the hotels kept in our catalogue. |
@@ -59,6 +59,10 @@ Checkout also needs the existing payment settings (`PAYMENT_BOOKING_ENCRYPTION_K
    - the refund follows the existing Ziina or Tabby refund flow.
 
 HyperGuest has no modification call, so a change is a cancellation plus a new booking. The app's change flow already works that way.
+
+## Reviewer sign-in (staging)
+
+Staging provisions approved reviewer accounts at start-up from `REVIEW_ACCOUNT_EMAIL` / `_PASSWORD_HASH` (bcrypt) / `_NAME`, and numbered slots `REVIEW_ACCOUNT_2_*` to `REVIEW_ACCOUNT_5_*`, only while Ziina is in test mode (`services/reviewAccount.js`). Slot 1 is Tabby's; HyperGuest's reviewer is slot 2.
 
 ## Run the certification tests
 
