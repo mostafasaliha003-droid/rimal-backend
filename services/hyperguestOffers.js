@@ -32,6 +32,8 @@ function chargeItem(item, kind, fallbackCurrency) {
         description: String(item?.description || ''),
         amount: money(item?.amount),
         currency: item?.currency || fallbackCurrency || null,
+        // The same amount converted by HyperGuest into the searched currency.
+        searchAmount: money(item?.searchCurrency),
         // "display" items are NOT in the price: the guest pays them at the hotel.
         includedInPrice: item?.relation !== 'display',
         payableAtHotel: item?.relation === 'display',
@@ -134,6 +136,18 @@ function normalizeSearchResult(payload, { checkIn, currency, markupPercent } = {
                 const nightlyNet = (Array.isArray(rate?.nightlyBreakdown) ? rate.nightlyBreakdown : [])
                     .map(night => money(night?.prices?.net?.price)).filter(value => value != null);
                 const customer = customerPriceFor({ net, bar }, { markupPercent });
+                // HyperGuest prices in the hotel's currency (what it bills us) and
+                // converts each amount into the searched currency (searchCurrency).
+                const searchNet = money(prices.net?.searchCurrency);
+                const converted = currency && rateCurrency !== currency && searchNet > 0;
+                const display = converted ? {
+                    currency,
+                    net: searchNet,
+                    bar: money(prices.bar?.searchCurrency),
+                    rate: searchNet / net,
+                    nightlyNet: (Array.isArray(rate?.nightlyBreakdown) ? rate.nightlyBreakdown : [])
+                        .map(night => money(night?.prices?.net?.searchCurrency)).filter(value => value != null)
+                } : { currency: rateCurrency, net, bar, rate: 1, nightlyNet: null };
                 const remarks = [...new Set([...propertyRemarks, ...(Array.isArray(rate?.remarks) ? rate.remarks : [])]
                     .map(text => String(text || '').trim()).filter(Boolean))];
                 offers.push({
@@ -153,6 +167,7 @@ function normalizeSearchResult(payload, { checkIn, currency, markupPercent } = {
                     board: boardOf(rate.board),
                     payment: { charge: rate.payment?.charge || null, chargeType: rate.payment?.chargeType || null },
                     prices: { currency: rateCurrency, net, sell, bar, customer: customer.amount, customerBasis: customer.basis },
+                    display: { ...display, nightlyNet: display.nightlyNet || nightlyNet },
                     taxes: taxesOf(prices.sell?.taxes ? prices.sell : prices.net, prices.fees),
                     remarks,
                     nightlyNet,

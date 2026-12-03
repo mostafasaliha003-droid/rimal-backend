@@ -26,7 +26,7 @@ function publicBooking(booking) {
         'bookingReference', 'supplierReference', 'hotelConfirmationNumber', 'supplierStatus',
         'provider', 'customerName', 'hotelName', 'hotelNameAr', 'roomType', 'boardType', 'price', 'priceCurrency',
         'checkInDate', 'checkOutDate', 'paymentMethod', 'supplierPaymentType', 'status',
-        'cancellationPolicy', 'confirmedAt', 'freeCancelDeadline', 'refundType', 'createdAt'
+        'cancellationPolicy', 'confirmedAt', 'freeCancelDeadline', 'refundType', 'createdAt', 'supplierRemarks'
     ];
     return Object.fromEntries(fields.filter(field => booking?.[field] !== undefined)
         .map(field => [field, booking[field]]));
@@ -272,7 +272,7 @@ function createUserProfileRouter({ UserModel, BookingModel, auth, HotelModel = r
             const user = await UserModel.findOne({ _id: req.auth.subject, email: req.auth.email }).lean();
             if (!user) return res.status(401).json({ success: false, error: 'unauthorized' });
             const bookings = await BookingModel.find({ ownerSubject: req.auth.subject, realm: req.auth.realm }).sort({ createdAt: -1 })
-                .select('bookingReference supplierReference hotelConfirmationNumber supplierStatus provider customerName hotelName +providerHotelCode roomType boardType price priceCurrency checkInDate checkOutDate paymentMethod supplierPaymentType status cancellationPolicy confirmedAt freeCancelDeadline refundType createdAt')
+                .select('bookingReference supplierReference hotelConfirmationNumber supplierStatus provider customerName hotelName +providerHotelCode roomType boardType price priceCurrency checkInDate checkOutDate paymentMethod supplierPaymentType status cancellationPolicy confirmedAt freeCancelDeadline refundType createdAt supplierRemarks')
                 .lean();
             return res.status(200).json({
                 success: true,

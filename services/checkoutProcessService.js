@@ -104,7 +104,7 @@ function paymentMethod(value) {
 async function hotelForTabby(details) {
     try {
         const Hotel = require('../models/Hotel');
-        const hotel = await Hotel.findOne({ provider: 'ratehawk', hid: String(details.hid) }).select('name address city countryCode').lean();
+        const hotel = await Hotel.findOne({ provider: { $in: ['ratehawk', 'hyperguest'] }, hid: String(details.hid) }).select('name address city countryCode').lean();
         return { hid: details.hid, name: hotel?.name || details.hotelName, address: hotel?.address, city: hotel?.city, countryCode: hotel?.countryCode };
     } catch {
         return { hid: details.hid, name: details.hotelName };
@@ -247,11 +247,66 @@ async function getCheckout(reference, token) {
             ? { payment_url: record.redirect_url } : {}) };
 }
 
+/*
+ * HyperGuest preflight: the signed context names the exact rooms, rate plans and
+ * HyperGuest prices. The rooms are prebooked again unless the context already is
+ * a prebook, the guest's total must match, and what booking needs is stored with
+ * the attempt. HyperGuest books after payment (checkoutReconciliationService).
+ */
+async function prepareHyperguestCheckout({ input, details, processId, charge }) {
+    const rates = require('./hyperguestRates').createHyperguestRates();
+    const token = input.prebook_context || input.offer_context;
+    try {
+        const info = rates.readContext(token, details.book_hash, ['hotelpage', 'prebook']);
+        verifyRateIdentity(info, details);
+        let prebook = info;
+        if (info.context_kind !== 'prebook') {
+            const fresh = await rates.prebook(details.book_hash, token);
+            prebook = rates.readContext(fresh.prebook_context, fresh.hotels[0].rates[0].book_hash, ['prebook']);
+        }
+        const validated = payment.resolveValidatedPayment(prebook, {
+            hid: details.hid, total: ziina.majorUnits(details.amount_minor, details.currency), currency: details.currency, roomName: details.roomName
+        });
+        const paymentType = { type: 'deposit', amount: String(validated.amount), currency_code: validated.currency };
+        const prebookSnapshot = require('./ratehawkBookingSnapshot').createSnapshot(prebook, details, paymentType);
+        if (input.payment_quote && charge.expires_at <= Date.now()) throw fail('checkout_quote_expired_or_changed', 409);
+        const supplier = prebook.hyperguest;
+        const rate = prebook.hotels[0].rates[0];
+        const record = await CheckoutAttempt.findOneAndUpdate({ _id: processId, state: 'preparing' }, { $set: {
+            state: 'intent_creating', amount_minor: charge.amount_minor, currency: charge.currency,
+            ...(input.payment_quote ? { payment_quote: charge } : {}),
+            ziina_test: process.env.ZIINA_TEST_MODE === 'true', supplier: 'hyperguest',
+            supplier_identity: require('./checkoutSuppliers').hyperguestIdentity(),
+            supplier_payment: paymentType, prebook_snapshot: prebookSnapshot,
+            hyperguest_booking: {
+                propertyId: supplier.propertyId, checkIn: details.checkin, checkOut: details.checkout,
+                nationality: supplier.nationality, currency: supplier.currency, rooms: supplier.rooms,
+                agencyReference: require('./hyperguestBookingService').newAgencyReference(),
+                remarks: Array.isArray(rate.remarks) ? rate.remarks.slice(0, 20) : [],
+                ratePlans: Array.isArray(rate.rate_plans) ? rate.rate_plans : []
+            },
+            payment_expires_at: new Date(Date.now() + 20 * 60 * 1000)
+        } }, { new: true }).lean();
+        if (!record) throw fail('checkout_state_conflict', 409);
+        return record;
+    } catch (error) {
+        const changed = ['RATE_CHANGED', 'rate_not_found', 'rate_changed'].includes(error.code || error.message);
+        await CheckoutAttempt.updateOne({ _id: processId, state: 'preparing' }, {
+            $set: { state: 'preflight_failed', error: changed ? 'rate_changed' : 'supplier_preflight_failed', next_check_at: null },
+            $unset: { encrypted_details: '' }
+        });
+        throw fail(changed ? 'rate_changed' : error.code === 'offer_context_expired_or_changed' || error.code === 'offer_identity_mismatch'
+            ? error.code : 'supplier_preflight_failed', 409);
+    }
+}
+
 async function createCheckout(input, idempotencyKey, userIp, identity) {
     if (!payment.isCheckoutReady() || mongoose.connection.readyState !== 1) throw fail('checkout_unavailable', 503);
     requireIdentity(identity);
     if (typeof idempotencyKey !== 'string' || !/^[A-Za-z0-9_-]{16,128}$/.test(idempotencyKey)) throw fail('invalid_idempotency_key');
     const details = normalizedCheckout(input);
+    const supplier = require('./hyperguestRates').isHyperguestHash(details.book_hash) ? 'hyperguest' : 'ratehawk';
+    if (supplier === 'hyperguest' && !require('./hyperguestCatalog').hyperguestBookingEnabled()) throw fail('checkout_unavailable', 503);
     const method = paymentMethod(input.payment_method);
     const appReturn = require('./appPaymentReturn').appReturnScheme(input.app_return);
     const hash = value => crypto.createHmac('sha256', encryptionKey()).update(value).digest('hex');
@@ -276,6 +331,7 @@ async function createCheckout(input, idempotencyKey, userIp, identity) {
         record = await CheckoutAttempt.create({ _id: processId, reference, request_hash: requestHash,
             ownerSubject: identity.subject, realm: identity.realm, ...(appReturn ? { app_return: appReturn } : {}),
             payment_provider: method, ...(method === 'tabby' ? { tabby_test: tabby.settings().test } : {}),
+            ...(supplier === 'hyperguest' ? { supplier } : {}),
             encrypted_details: encryptDetails(details), state: 'preparing', next_check_at: new Date(Date.now() + 30000) });
     } catch (error) {
         if (error.code !== 11000) throw error;
@@ -283,7 +339,9 @@ async function createCheckout(input, idempotencyKey, userIp, identity) {
         if (duplicate?.request_hash === requestHash) return checkoutResponse(duplicate);
         throw fail('checkout_conflict', 409);
     }
-    try {
+    if (supplier === 'hyperguest') {
+        record = await prepareHyperguestCheckout({ input, details, processId, charge });
+    } else try {
         const rateInfo = ratehawk.getCheckoutRateContext(input.prebook_context || input.offer_context, details.book_hash);
         verifyRateIdentity(rateInfo, details);
         // Hotel prebook exchanges an h- hash for a p- hash. The latter is

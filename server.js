@@ -10,6 +10,10 @@ const fs = require('fs');
 const http = require('http'); 
 const { Server } = require('socket.io'); 
 const Hotel = require('./models/Hotel');
+// HyperGuest hotels inside the existing search, hotel page and prebook endpoints (off unless HYPERGUEST_ENABLED=true).
+const hyperguest = require('./services/hyperguestCustomerService').createHyperguestCustomerService({
+    HotelModel: Hotel, RegionModel: require('./models/Region')
+});
 const AuthSession = require('./models/AuthSession');
 
 // ==========================================
@@ -188,6 +192,8 @@ const bookingSchema = new mongoose.Schema({
     hotelConfirmationNumber: { type: String, default: '' },
     supplierStatus: { type: String, default: 'Pending' }, 
     provider: { type: String, default: 'ratehawk' }, 
+    // HyperGuest hotel remarks, shown to the guest before and after booking.
+    supplierRemarks: { type: [String], default: undefined },
     email: { type: String, required: true, index: true },
     customerName: String, 
     phone: String, 
@@ -581,6 +587,16 @@ app.get('/api/v1/hotels/:hid', publicSearchGuard, async (req, res) => {
     if (!/^\d+$/.test(hid)) {
         return res.status(404).json({ success: false, message: 'Hotel is no longer available.' });
     }
+    if (hyperguest.isHyperguestHid(hid)) {
+        try {
+            const hotel = await hyperguest.hotelContent(hid);
+            if (!hotel) return res.status(404).json({ success: false, message: 'Hotel is no longer available.' });
+            return res.status(200).json({ success: true, hotel });
+        } catch (error) {
+            logger.error('HyperGuest hotel content lookup failed', { hid, error: error.code || error.message });
+            return res.status(502).json({ success: false, error: 'HOTEL_INFO_UNAVAILABLE' });
+        }
+    }
 
     try {
         let hotel = await Hotel.findOne({ provider: 'ratehawk', hid }).lean();
@@ -666,22 +682,24 @@ app.post('/api/search/rates', publicSearchGuard, async (req, res) => {
     }
 
     try {
-        const result = await ratehawkService.searchLiveRates({
+        const ratehawkHids = hids.filter(hid => !hyperguest.isHyperguestHid(hid));
+        const hyperguestHotels = hyperguest.hotelsForHids(hids, body);
+        const result = ratehawkHids.length || !hyperguest.enabled() ? await ratehawkService.searchLiveRates({
             checkin,
             checkout,
-            hids,
+            hids: ratehawkHids,
             residency: body.residency,
             language: body.language || 'en',
             currency: body.currency || 'USD',
             guests
-        });
+        }) : [];
         const hotels = Array.isArray(result)
             ? result
             : (result?.hotels || result?.data?.hotels || result?.data?.data?.hotels || []);
         const enrichedHotels = await enrichRateHotels(hotels.map(hotel => ({
             ...hotel, displayLanguage, supplierLanguage: body.language || 'en'
         })));
-        return res.status(200).json(rateSearchResponse(enrichedHotels, body, result));
+        return res.status(200).json(rateSearchResponse([...enrichedHotels, ...await hyperguestHotels], body, result));
     } catch (error) {
         if (error.ratehawkError === 'invalid_params') {
             return res.status(400).json({ success: false, error: 'INVALID_SEARCH_CRITERIA', message: error.message });
@@ -836,6 +854,7 @@ app.post('/api/search/rates/region', publicSearchGuard, async (req, res) => {
     }
 
     try {
+        const hyperguestHotels = hyperguest.hotelsForRegion(numericRegionId, body);
         const result = await ratehawkService.searchLiveRatesByRegion({
             checkin,
             checkout,
@@ -851,7 +870,7 @@ app.post('/api/search/rates/region', publicSearchGuard, async (req, res) => {
         const enrichedHotels = await enrichRateHotels(hotels.map(hotel => ({
             ...hotel, displayLanguage, supplierLanguage: body.language || 'en'
         })));
-        return res.status(200).json(rateSearchResponse(enrichedHotels, body));
+        return res.status(200).json(rateSearchResponse([...enrichedHotels, ...await hyperguestHotels], body));
     } catch (error) {
         if (error.ratehawkError === 'invalid_params') {
             return res.status(400).json({ success: false, error: 'INVALID_SEARCH_CRITERIA', message: error.message });
@@ -936,6 +955,18 @@ app.post('/api/search/hotelpage', publicSearchGuard, async (req, res) => {
         });
     }
 
+    if (hyperguest.isHyperguestHid(numericHid)) {
+        try {
+            return res.status(200).json(await hyperguest.hotelPage(numericHid, body));
+        } catch (error) {
+            if (['invalid_dates', 'invalid_occupancy', 'invalid_residency', 'hyperguest_search_invalid'].includes(error.code)) {
+                return res.status(400).json({ success: false, error: 'INVALID_HOTELPAGE_CRITERIA' });
+            }
+            logger.error('HyperGuest hotelpage rates lookup failed', { hid: numericHid, error: error.code || error.message });
+            return res.status(502).json({ success: false, error: 'HOTELPAGE_UNAVAILABLE' });
+        }
+    }
+
     try {
         const result = await ratehawkService.getHotelPageRates({
             checkin,
@@ -976,6 +1007,21 @@ app.post('/api/booking/prebook', publicSearchGuard, async (req, res) => {
             error: 'INVALID_PREBOOK_CRITERIA',
             message: 'hash is required.'
         });
+    }
+
+    if (hyperguest.isHyperguestHash(hash)) {
+        try {
+            return res.status(200).json({ success: true, ...await hyperguest.prebook(hash, body.offer_context) });
+        } catch (error) {
+            if (error.httpStatus === 409 && ['offer_context_expired_or_changed', 'invalid_offer_context'].includes(error.code)) {
+                return res.status(409).json({ success: false, error: error.code, message: 'Please refresh the selected room and check the current price.' });
+            }
+            if (['rate_not_found', 'rate_changed'].includes(error.code)) {
+                return res.status(409).json({ success: false, error: 'RATE_NOT_FOUND', message: 'The selected rate has expired or is no longer available.' });
+            }
+            logger.warn('HyperGuest prebook unavailable', { error: error.code || 'unexpected_error', supplier: error.supplier?.code || null });
+            return res.status(502).json({ success: false, error: 'PREBOOK_UNAVAILABLE' });
+        }
     }
 
     try {
@@ -1354,6 +1400,9 @@ mongoose.connection.once('connected', () => {
     if (process.env.HOTEL_SOUND_KEY_BACKFILL !== 'off') {
         stopHotelSoundKeyBackfill = require('./services/hotelSoundKeyBackfill').startHotelSoundKeyBackfill({ model: Hotel, logger });
     }
+    hyperguest.syncConfiguredProperties()
+        .then(result => { if (result.synced) logger.info('HyperGuest properties synced', result); })
+        .catch(error => logger.warn('HyperGuest property sync failed', { error: error.code || error.message }));
     // Staging-only reviewer sign-in (see services/reviewAccount.js); does nothing unless configured.
     require('./services/reviewAccount').provisionReviewAccount({ UserModel: User })
         .catch(error => logger.warn('Review account provisioning failed', { error: error.message }));

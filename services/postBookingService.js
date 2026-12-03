@@ -5,6 +5,7 @@ const BookingProcess = require('../models/BookingProcess');
 const CheckoutAttempt = require('../models/CheckoutAttempt');
 const ratehawk = require('./ratehawkService');
 const payment = require('./paymentService');
+const suppliers = require('./checkoutSuppliers');
 
 const PENDING = ['cancelling', 'cancel_pending'];
 
@@ -107,7 +108,7 @@ async function syncCancelled(partnerOrderId, cancellation) {
             || checkout.cancellation_request_hash !== cancellation.request_hash) {
             throw fail('customer_refund_link_mismatch', 503);
         }
-        if (!checkout.supplier_identity || checkout.supplier_identity !== payment.supplierIdentity()) {
+        if (!suppliers.sameSupplierAccount(checkout)) {
             throw fail('supplier_environment_mismatch', 503);
         }
         if (checkout.state === 'booking_confirmed') {
@@ -124,7 +125,7 @@ async function syncCancelled(partnerOrderId, cancellation) {
     }
     const Booking = mongoose.models.Booking;
     if (Booking) {
-        await Booking.updateOne({ provider: 'ratehawk', $or: [{ supplierReference: partnerOrderId }, { bookingReference: partnerOrderId }] }, {
+        await Booking.updateOne({ provider: { $in: suppliers.CHECKOUT_SUPPLIERS }, $or: [{ supplierReference: partnerOrderId }, { bookingReference: partnerOrderId }] }, {
             $set: { status: 'cancelled', supplierStatus: 'CANCELLED' },
             // $min keeps the first confirmation time if this step runs again.
             $min: { cancelledAt: new Date() }
@@ -169,16 +170,16 @@ async function cancelBooking(partnerOrderId, options = {}) {
         if (existing.state === 'cancelled') await syncCancelled(partnerId, existing);
         return view(existing);
     }
-    if (process.env.RATEHAWK_CANCELLATION_ENABLED !== 'true') throw fail('cancellation_disabled', 503);
     const attempts = await CheckoutAttempt.find({ partner_order_id: partnerId }).limit(2).lean();
     if (attempts.length > 1) throw fail('customer_refund_link_mismatch', 503);
     const checkout = attempts[0];
+    if (!cancellationEnabledFor(checkout)) throw fail('cancellation_disabled', 503);
     let refundAmountMinor;
     if (checkout) {
         if (checkout.state !== 'booking_confirmed' || !checkout.payment_verified_at
             || !Number.isSafeInteger(checkout.amount_minor) || checkout.amount_minor <= 0
             || !refundRouteReady(checkout)) throw fail('customer_refund_unavailable', 503);
-        if (!checkout.supplier_identity || checkout.supplier_identity !== payment.supplierIdentity()) {
+        if (!suppliers.sameSupplierAccount(checkout)) {
             throw fail('supplier_environment_mismatch', 503);
         }
         if (checkout.notification_status === 'sending' || checkout.lease_until && new Date(checkout.lease_until) > Date.now()) {
@@ -243,7 +244,9 @@ async function cancelBooking(partnerOrderId, options = {}) {
         } catch (error) {
             result = { success: false, pending: false, error: error.code || 'cancellation_policy_unavailable' };
         }
-        if (!result) result = await ratehawk.submitCancellation(partnerId);
+        if (!result) result = suppliers.supplierOf(checkout) === 'hyperguest'
+            ? await submitHyperguestCancellation(partnerId, checkout, record.accepted_penalty)
+            : await ratehawk.submitCancellation(partnerId);
     }
     if (result.success) await syncCancelled(partnerId, record);
     const update = {
@@ -264,8 +267,7 @@ async function checkCancellation(partnerOrderId) {
     if (!record) throw fail('cancellation_not_found', 404);
     if (record.checkout_attempt_id) {
         const checkout = await CheckoutAttempt.findById(record.checkout_attempt_id).lean();
-        if (!checkout || checkout.partner_order_id !== partnerId
-            || !checkout.supplier_identity || checkout.supplier_identity !== payment.supplierIdentity()) {
+        if (!checkout || checkout.partner_order_id !== partnerId || !suppliers.sameSupplierAccount(checkout)) {
             throw fail('supplier_environment_mismatch', 503);
         }
     }
@@ -279,7 +281,7 @@ async function checkCancellation(partnerOrderId) {
     }, { $set: { check_lease_id: leaseId, check_lease_until: new Date(Date.now() + 35000) } }, { new: true }).lean();
     if (!claimed) return view(await BookingCancellation.findById(partnerId).lean());
     let info;
-    try { info = await getBookingInfo(partnerId); }
+    try { info = /^HG-\d+$/.test(partnerId) ? await hyperguestCancellationStatus(record) : await getBookingInfo(partnerId); }
     catch (error) { info = { success: false, error: 'order_info_unavailable', retry_after_ms: error.retry_after_ms }; }
     const cancelled = info.success && !info.pending && info.status === 'cancelled';
     if (cancelled) await syncCancelled(partnerId, claimed);
@@ -307,4 +309,60 @@ async function reconcilePendingCancellations() {
     return { checked: records.length, failed: results.filter(result => result.status === 'rejected').length };
 }
 
-module.exports = { refundRouteReady, getBookingInfo, cancelBooking, checkCancellation, reconcilePendingCancellations };
+function cancellationEnabledFor(checkout, environment = process.env) {
+    if (suppliers.supplierOf(checkout) === 'hyperguest') return require('./hyperguestCatalog').hyperguestBookingEnabled(environment);
+    return environment.RATEHAWK_CANCELLATION_ENABLED === 'true';
+}
+
+/*
+ * HyperGuest: simulate first, so a penalty above the one the guest accepted stops
+ * the cancellation; then cancel. A lost answer stays pending and is settled from
+ * the booking list.
+ */
+async function submitHyperguestCancellation(partnerId, checkout, acceptedPenalty, {
+    service = require('./hyperguestBookingService').createHyperguestBookingService()
+} = {}) {
+    const bookingId = require('./hyperguestCheckoutBooking').bookingIdFromPartnerOrderId(partnerId);
+    if (bookingId === null) return { success: false, pending: false, error: 'supplier_reference_invalid' };
+    const reason = 'Guest cancellation via Pillow Stays';
+    try {
+        const simulation = await service.simulateCancel({ bookingId, reason });
+        const expected = hyperguestPenaltyInBilling(checkout, acceptedPenalty);
+        if (simulation.ok && simulation.penalty && expected
+            && simulation.penalty.currency === expected.currency && simulation.penalty.amount > expected.amount * 1.01 + 0.01) {
+            return { success: false, pending: false, error: 'cancellation_penalty_changed' };
+        }
+    } catch { /* the booked policy still applies; cancel below decides */ }
+    const nonRefundable = (checkout.prebook_snapshot?.cancellation_info?.policies || [])
+        .every(policy => policy.start_at === null && policy.end_at === null);
+    const result = await service.cancel({ bookingId, reason, nonRefundable });
+    if (result.status === 'cancelled') return { success: true, pending: false };
+    if (result.status === 'unknown') return { success: false, pending: true, error: 'supplier_outcome_unknown' };
+    return { success: false, pending: false, error: 'supplier_cancellation_refused' };
+}
+
+// The accepted penalty (guest's currency) in HyperGuest's billing currency, at the
+// rate of the original booking: booked amount / HyperGuest prices.
+function hyperguestPenaltyInBilling(checkout, accepted) {
+    const rooms = checkout?.hyperguest_booking?.rooms || [];
+    const billing = rooms.reduce((total, room) => total + Number(room.selection?.expectedPrice?.amount || 0), 0);
+    const currency = rooms[0]?.selection?.expectedPrice?.currency;
+    const shown = Number(checkout?.supplier_payment?.amount);
+    const amount = Number(accepted?.amount);
+    if (!(billing > 0) || !(shown > 0) || !Number.isFinite(amount) || !/^[A-Z]{3}$/.test(currency || '')) return null;
+    return { amount: Math.round(amount * billing / shown * 100) / 100, currency };
+}
+
+// Whether a HyperGuest cancellation went through, from HyperGuest's booking list.
+async function hyperguestCancellationStatus(record, { service = require('./hyperguestBookingService').createHyperguestBookingService() } = {}) {
+    const checkout = record.checkout_attempt_id ? await CheckoutAttempt.findById(record.checkout_attempt_id).lean() : null;
+    const reference = checkout?.hyperguest_booking?.agencyReference;
+    if (!reference) return { success: false, error: 'order_info_unavailable' };
+    const found = await service.findBooking(reference);
+    if (!found.ok || !found.booking) return { success: false, error: 'order_info_unavailable' };
+    const cancelled = require('./hyperguestCheckoutBooking').supplierState(found.status) === 'cancelled';
+    return { success: true, pending: false, status: cancelled ? 'cancelled' : 'completed' };
+}
+
+module.exports = { refundRouteReady, getBookingInfo, cancelBooking, checkCancellation, reconcilePendingCancellations,
+    submitHyperguestCancellation, hyperguestPenaltyInBilling, cancellationEnabledFor };

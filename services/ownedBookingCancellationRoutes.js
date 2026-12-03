@@ -17,6 +17,9 @@ function createOwnedBookingCancellationRouter({ BookingModel, requireUser, Check
     const router = express.Router();
     const readPolicy = require('./cancellationPolicyReader').createCancellationPolicyReader(id => operations.getBookingInfo(id));
     const fail = (code, httpStatus = 409) => Object.assign(new Error(code), { code, httpStatus });
+    const { isCheckoutProvider } = require('./checkoutSuppliers');
+    const supplierCancellationEnabled = booking => booking.provider === 'hyperguest'
+        ? require('./hyperguestCatalog').hyperguestBookingEnabled(env) : env.RATEHAWK_CANCELLATION_ENABLED === 'true';
     function sign(payload) {
         if (!/^[a-f\d]{64}$/i.test(env.PAYMENT_BOOKING_ENCRYPTION_KEY || '')) throw fail('cancellation_unavailable', 503);
         return crypto.createHmac('sha256', Buffer.from(env.PAYMENT_BOOKING_ENCRYPTION_KEY, 'hex'))
@@ -47,7 +50,7 @@ function createOwnedBookingCancellationRouter({ BookingModel, requireUser, Check
     router.get('/bookings/:reference/cancellation', requireUser, readLimiter, handle(async req => {
         const booking = await owned(req);
         const base = { reference: booking.bookingReference, policy: typeof booking.cancellationPolicy === 'string' ? booking.cancellationPolicy : '', mode: 'support' };
-        if (booking.provider !== 'ratehawk' || !booking.supplierReference) return base;
+        if (!isCheckoutProvider(booking.provider) || !booking.supplierReference) return base;
         const checkout = await checkoutFor(booking, req);
         // Where the money goes back: the way the guest paid.
         const refundMethod = checkout?.payment_provider === 'tabby' ? 'tabby' : 'card';
@@ -61,7 +64,7 @@ function createOwnedBookingCancellationRouter({ BookingModel, requireUser, Check
         const result = { ...base, penalty, refund_method: refundMethod, upsells: info.upsells_require_manual_cancellation === true };
         const providerReady = refundMethod === 'tabby' ? tabbyReady() : refundReady();
         if (!/^\d+(?:\.\d+)?$/.test(penalty.amount)
-            || info.upsells_require_manual_cancellation || env.RATEHAWK_CANCELLATION_ENABLED !== 'true' || !providerReady) return result;
+            || info.upsells_require_manual_cancellation || !supplierCancellationEnabled(booking) || !providerReady) return result;
         if (!checkout || checkout.state !== 'booking_confirmed' || !checkout.payment_verified_at
             || checkout.ziina_test !== (env.ZIINA_TEST_MODE === 'true') || !Number.isSafeInteger(checkout.amount_minor)
             || checkout.amount_minor <= 0 || checkout.cancellation_request_hash) return result;
@@ -92,7 +95,7 @@ function createOwnedBookingCancellationRouter({ BookingModel, requireUser, Check
         if (parts.length !== 2 || parts[1].length !== 43 || !crypto.timingSafeEqual(Buffer.from(sign(parts[0])), Buffer.from(parts[1]))) throw fail('cancellation_quote_invalid');
         let quote;
         try { quote = JSON.parse(Buffer.from(parts[0], 'base64url').toString()); } catch { throw fail('cancellation_quote_invalid'); }
-        if (quote.reference !== booking.bookingReference || quote.supplier !== booking.supplierReference || booking.provider !== 'ratehawk'
+        if (quote.reference !== booking.bookingReference || quote.supplier !== booking.supplierReference || !isCheckoutProvider(booking.provider)
             || quote.owner !== req.auth.subject || quote.realm !== req.auth.realm || quote.expiresAt <= now()) throw fail('cancellation_quote_expired_or_changed');
         const checkout = await checkoutFor(booking, req);
         if (!checkout || checkout.amount_minor !== quote.amount || checkout.currency !== quote.currency
@@ -104,7 +107,7 @@ function createOwnedBookingCancellationRouter({ BookingModel, requireUser, Check
     }));
     router.get('/bookings/:reference/cancellation/status', requireUser, readLimiter, handle(async req => {
         const booking = await owned(req);
-        if (booking.provider !== 'ratehawk' || !booking.supplierReference) throw fail('cancellation_unavailable');
+        if (!isCheckoutProvider(booking.provider) || !booking.supplierReference) throw fail('cancellation_unavailable');
         return operations.checkCancellation(booking.supplierReference);
     }));
     router.get('/bookings/:reference/cancellation/receipt', requireUser, readLimiter, async (req, res) => {

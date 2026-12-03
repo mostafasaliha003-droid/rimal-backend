@@ -31,14 +31,17 @@ function escapeHtml(value) {
 
 async function sendVoucherConfirmation(input) {
     const { email, reference, pdfBuffer, ownerSubject, realm, supplierReference, sandbox } = input;
-    if (!process.env.SMTP_USER || !process.env.SMTP_PASSWORD || !Buffer.isBuffer(pdfBuffer)
-        || pdfBuffer.subarray(0, 5).toString('ascii') !== '%PDF-') throw new Error('confirmation_email_unavailable');
+    // HyperGuest sends no supplier voucher; our confirmation PDF is the document.
+    const provider = input.provider === 'hyperguest' ? 'hyperguest' : 'ratehawk';
+    const supplierVoucherExpected = provider === 'ratehawk';
+    if (!process.env.SMTP_USER || !process.env.SMTP_PASSWORD || (supplierVoucherExpected && (!Buffer.isBuffer(pdfBuffer)
+        || pdfBuffer.subarray(0, 5).toString('ascii') !== '%PDF-'))) throw new Error('confirmation_email_unavailable');
     const Model = require('mongoose').models.Booking;
     if (!Model || !ownerSubject || !realm || !supplierReference || typeof sandbox !== 'boolean') {
         throw new Error('confirmed_reservation_details_unavailable');
     }
     let query = Model.findOne({ bookingReference: reference, ownerSubject, realm,
-        supplierReference, provider: 'ratehawk', status: 'active', supplierStatus: 'CONFIRMED' });
+        supplierReference, provider, status: 'active', supplierStatus: 'CONFIRMED' });
     if (typeof query.select === 'function') query = query.select('+providerHotelCode');
     const booking = await query.lean();
     if (booking?.hotelName === 'Hotel' && /^\d+$/.test(booking.providerHotelCode || '')) {
@@ -49,7 +52,7 @@ async function sendVoucherConfirmation(input) {
         booking.hotelName = hotel.name;
     }
     const details = reservationConfirmation.confirmationDetails(booking, input);
-    const supplierVoucherAttached = !reservationConfirmation.isKnownBlankSupplierVoucher(pdfBuffer);
+    const supplierVoucherAttached = !supplierVoucherExpected || !reservationConfirmation.isKnownBlankSupplierVoucher(pdfBuffer);
     if (!sandbox && !supplierVoucherAttached) throw new Error('supplier_voucher_blank');
     const confirmationPdf = await reservationConfirmation.generateConfirmationPdf(details);
     const { subject, text, html } = reservationConfirmation.renderConfirmationEmail(details);

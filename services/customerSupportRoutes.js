@@ -190,7 +190,7 @@ function createCustomerSupportRouters({ BookingModel, CheckoutModel = require('.
             const row = await caseFor(req, true);
             const booking = await BookingModel.findOne({ bookingReference: row.reference,
                 ownerSubject: row.ownerSubject, realm: row.realm }).lean();
-            if (!booking || booking.provider !== 'ratehawk' || booking.status !== 'cancelled' || !booking.supplierReference) throw error('support_document_unavailable', 404);
+            if (!booking || !require('./checkoutSuppliers').isCheckoutProvider(booking.provider) || booking.status !== 'cancelled' || !booking.supplierReference) throw error('support_document_unavailable', 404);
             const { details, buffer } = await require('./cancellationReceiptService').generateReceipt(booking.supplierReference);
             if (details.reference !== row.reference || details.owner !== row.ownerSubject || details.realm !== row.realm) throw error('support_document_unavailable', 404);
             res.set({ 'Content-Type': 'application/pdf', 'Content-Disposition': `inline; filename="PillowStays-CancellationReceipt-${row.reference}.pdf"` });

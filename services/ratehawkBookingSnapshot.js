@@ -39,22 +39,31 @@ function createSnapshot(info, details, selected) {
 async function readLocalBookingInfo(partnerOrderId) {
     const records = await CheckoutAttempt.find({ partner_order_id: partnerOrderId }).limit(2).lean();
     const record = records[0];
-    if (records.length !== 1 || !record.payment_verified_at || !record.supplier_identity
-        || record.supplier_identity !== payment.supplierIdentity() || record.prebook_snapshot?.version !== 1) {
+    if (records.length !== 1 || !record.payment_verified_at || !require('./checkoutSuppliers').sameSupplierAccount(record)
+        || record.prebook_snapshot?.version !== 1) {
         return { success: false, error: 'local_booking_details_unavailable', httpStatus: 409 };
     }
-    const process = await BookingProcess.findOne({ _id: record.booking_process_id, partner_order_id: partnerOrderId }).lean();
-    if (!process || !['confirmed', 'cancelled'].includes(process.state)) {
+    let state;
+    if (record.supplier === 'hyperguest') {
+        // HyperGuest has no booking process of ours: the checkout's own state says it.
+        state = record.state === 'booking_confirmed' ? 'confirmed'
+            : ['booking_cancelled', 'refund_creating', 'refund_unknown', 'refund_pending', 'refund_completed', 'refund_review'].includes(record.state)
+                && record.cancellation_request_hash ? 'cancelled' : null;
+    } else {
+        const process = await BookingProcess.findOne({ _id: record.booking_process_id, partner_order_id: partnerOrderId }).lean();
+        state = process?.state;
+    }
+    if (!['confirmed', 'cancelled'].includes(state)) {
         return { success: true, pending: true, order: null, retry_after_ms: 5000 };
     }
     const snapshot = record.prebook_snapshot;
     const order = { cancellation_info: snapshot.cancellation_info };
     return { success: true, pending: false, found: 1, source: 'persisted_prebook',
-        order, status: process.state === 'cancelled' ? 'cancelled' : 'completed',
+        order, status: state === 'cancelled' ? 'cancelled' : 'completed',
         // A known current penalty and explicit customer consent are still
         // required by postBookingService. The cancel endpoint can reject the
         // request; a local snapshot never proves supplier cancellation success.
-        isCancellable: process.state === 'confirmed',
+        isCancellable: state === 'confirmed',
         roomName: snapshot.room_name, checkin: snapshot.checkin, checkout: snapshot.checkout,
         payment: snapshot.payment, upsells: snapshot.upsells || [] };
 }

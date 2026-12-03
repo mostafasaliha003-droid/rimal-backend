@@ -30,6 +30,7 @@ function detailsHandler(documents) {
     vm.runInNewContext(server.slice(start, end), {
         app: { get(route, guard, callback) { assert.equal(route, '/api/v1/hotels/:hid'); handler = callback; } },
         publicSearchGuard() {},
+        hyperguest: { isHyperguestHid: hid => Number(hid) > 9000000000 },
         Hotel: { findOne(query) {
             queries.push({ ...query });
             return { lean: async () => documents.find(document => Object.entries(query).every(([key, value]) => document[key] === value)) || null };

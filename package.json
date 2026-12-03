@@ -43,7 +43,7 @@
     "test:hotelbeds-content-sync": "node --test test/hotelbeds-content-sync-script.test.js test/hotelbeds-content-sync-state.test.js",
     "test:hotelbeds-content-sync-mongo": "node --test test/hotelbeds-content-sync-mongo.integration.test.js",
     "certify:hyperguest": "node scripts/hyperguest-certification.js",
-    "test:hyperguest": "node --test test/hyperguest.test.js"
+    "test:hyperguest": "node --test test/hyperguest.test.js test/hyperguest-customer.test.js test/hyperguest-checkout.test.js"
   },
   "dependencies": {
     "@sendgrid/mail": "^8.1.4",

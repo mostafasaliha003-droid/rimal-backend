@@ -17,7 +17,7 @@ function receiptDetails(cancellation, checkout, booking, now = new Date()) {
         || checkout.cancellation_request_hash !== cancellation.request_hash || !checkout.payment_verified_at
         || booking.bookingReference !== checkout.reference || booking.supplierReference !== cancellation._id
         || booking.ownerSubject !== checkout.ownerSubject || booking.realm !== checkout.realm
-        || booking.provider !== 'ratehawk' || booking.status !== 'cancelled'
+        || !require('./checkoutSuppliers').isCheckoutProvider(booking.provider) || booking.status !== 'cancelled'
         || !Number.isSafeInteger(cancellation.customer_refund_amount_minor) || cancellation.customer_refund_amount_minor < 0
         || cancellation.customer_refund_amount_minor > checkout.amount_minor
         || checkout.refund_amount_minor !== cancellation.customer_refund_amount_minor) throw new Error('cancellation_receipt_binding_invalid');
@@ -50,7 +50,7 @@ async function loadReceipt(partnerId) {
     const Booking = mongoose.models.Booking;
     if (!Booking) throw new Error('cancellation_receipt_booking_unavailable');
     const booking = await Booking.findOne({ bookingReference: checkout.reference, supplierReference: partnerId,
-        ownerSubject: checkout.ownerSubject, realm: checkout.realm, status: 'cancelled', provider: 'ratehawk' }).lean();
+        ownerSubject: checkout.ownerSubject, realm: checkout.realm, status: 'cancelled', provider: require('./checkoutSuppliers').supplierOf(checkout) }).lean();
     return { cancellation, details: receiptDetails(cancellation, checkout, booking) };
 }
 async function generateReceipt(partnerId) {

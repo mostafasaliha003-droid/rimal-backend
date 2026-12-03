@@ -29,6 +29,12 @@ const checkoutAttemptSchema = new mongoose.Schema({
     redirect_url: String,
     app_return: { type: String, enum: ['mkhadda', 'mkhadda-preview'] },
     partner_order_id: String,
+    // Which supplier books the stay. Absent on older attempts, which are all RateHawk.
+    supplier: { type: String, enum: ['ratehawk', 'hyperguest'] },
+    // HyperGuest: property, dates, rooms with the prebooked room/rate/price, our
+    // agency reference and the remarks shown to the guest. No card data.
+    hyperguest_booking: mongoose.Schema.Types.Mixed,
+    hyperguest_create_started_at: Date,
     supplier_identity: String,
     cancellation_request_hash: String,
     booking_process_id: String,

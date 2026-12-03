@@ -509,7 +509,8 @@ async function getAutocompleteSuggestions(query, language = 'en', displayLanguag
     const connected = mongoose.connection.readyState === 1;
     const [providerResult, hotelResult, regionResult] = await Promise.allSettled([
         supplierSuggestions(),
-        connected ? findHotelSuggestions(raw, { Hotel: getHotelModel(), language: displayLanguage }) : [],
+        connected ? findHotelSuggestions(raw, { Hotel: getHotelModel(), language: displayLanguage,
+            providers: require('./hyperguestCatalog').hyperguestEnabled() ? ['ratehawk', 'hyperguest'] : ['ratehawk'] }) : [],
         // Arabic pages get the stored Arabic region name even when the guest types it in Latin letters.
         connected && (arabic || displayLanguage === 'ar') ? findArabicRegionSuggestions(raw, { Region: require('../models/Region'), language: displayLanguage }) : [],
     ]);

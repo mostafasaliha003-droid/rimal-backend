@@ -24,7 +24,15 @@ function customerPrice(rate) {
         const priced = calculateDisplayPrice({ price: { supplierAmount: {
             amount: sourceAmount, currency: sourceCurrency
         } } }, sourceCurrency, { markupPercent: B2C_MARKUP_PERCENT, exchangeRatesToAED: { [sourceCurrency]: '1' } });
-        return { amount: Number(priced.price.display.amount), currency: priced.price.display.currency };
+        let amount = Number(priced.price.display.amount);
+        // HyperGuest rates carry the lowest price the guest may pay (BAR, rate
+        // parity) in the same currency; it can only raise the price, never lower it.
+        if (rate.supplier === 'hyperguest' && payment.customer_price_floor !== undefined) {
+            const floor = Number(payment.customer_price_floor);
+            if (!/^\d+(?:\.\d{1,2})?$/.test(String(payment.customer_price_floor)) || !(floor > 0)) throw new Error('RATE_CHANGED');
+            amount = Math.max(amount, floor);
+        }
+        return { amount, currency: priced.price.display.currency };
     } catch { throw new Error('RATE_CHANGED'); }
 }
 

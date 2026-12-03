@@ -17,10 +17,10 @@ const RECONCILE_STATES = [
     'booking_confirmed', 'booking_cancelled', 'booking_failed', 'refund_creating', 'refund_unknown', 'refund_pending', 'refund_completed'
 ];
 
-async function updateClaim(record, fields, unset = {}, conditions = {}) {
+async function updateClaim(record, fields, unset = {}, conditions = {}, leaseMs = 120000) {
     const updated = await CheckoutAttempt.findOneAndUpdate({ _id: record._id, state: record.state,
         lease_id: record.lease_id, lease_until: { $gt: new Date() }, ...conditions }, {
-        $set: { ...fields, lease_until: new Date(Date.now() + 120000) }, $unset: unset
+        $set: { ...fields, lease_until: new Date(Date.now() + leaseMs) }, $unset: unset
     }, { new: true }).lean();
     if (!updated) throw new Error('checkout_state_conflict');
     return updated;
@@ -191,15 +191,63 @@ async function verifyPayment(record) {
     }
 }
 
+// A confirmed supplier booking: our Booking record first, then the confirmation email.
+async function confirmBooking(record, partnerOrderId) {
+    try {
+        await bookingPersistence.persistConfirmedCheckout({ ...record, partner_order_id: partnerOrderId });
+    } catch {
+        await releaseClaim(record, { state: 'booking_confirmed', partner_order_id: partnerOrderId,
+            notification_status: 'record_pending', action_required: 'persist_confirmed_booking', next_check_at: followUp(60000) });
+        return;
+    }
+    let notification;
+    try {
+        notification = contactDetails(record);
+    } catch {
+        await releaseClaim(record, { state: 'booking_confirmed', partner_order_id: partnerOrderId,
+            notification_status: 'review', action_required: 'review_notification_details', next_check_at: null },
+        { encrypted_details: '', redirect_url: '', error: '' });
+        return;
+    }
+    await releaseClaim(record, { state: 'booking_confirmed', partner_order_id: partnerOrderId,
+        ...notification, notification_status: 'voucher_pending', next_check_at: followUp(0) },
+    { encrypted_details: '', redirect_url: '', error: '', action_required: '' });
+}
+
+// The supplier definitely did not book: the guest is refunded in full.
+async function failBooking(record, error) {
+    let contact;
+    try { contact = contactDetails(record); }
+    catch { contact = { refund_notification_status: 'review', action_required: 'review_refund_notification_details' }; }
+    await releaseClaim(record, { state: 'booking_failed', next_check_at: followUp(0), ...contact, error }, { encrypted_details: '' });
+}
+
+let hyperguestBooking;
+function reconcileHyperguestBooking(record) {
+    hyperguestBooking ||= require('./hyperguestCheckoutBooking').createHyperguestCheckoutBooking();
+    return hyperguestBooking.reconcile(record, {
+        claim: (current, fields, conditions, leaseMs) => updateClaim(current, fields, {}, conditions, leaseMs),
+        release: (current, fields, unset = {}) => releaseClaim(current, fields, unset),
+        confirm: confirmBooking,
+        fail: failBooking,
+        decryptDetails: current => checkout.decryptDetails(current),
+        followUp
+    });
+}
+
 async function reconcileBooking(record) {
     if (!record.payment_verified_at || typeof record.ziina_test !== 'boolean'
         || process.env.ZIINA_TEST_MODE !== String(record.ziina_test)) {
         await releaseClaim(record, { state: 'manual_review', next_check_at: null, action_required: 'payment_not_verified' });
         return;
     }
-    if (!record.supplier_identity || record.supplier_identity !== payment.supplierIdentity()) {
+    if (!require('./checkoutSuppliers').sameSupplierAccount(record)) {
         await releaseClaim(record, { state: 'manual_review', next_check_at: null,
             action_required: 'supplier_environment_mismatch' });
+        return;
+    }
+    if (record.supplier === 'hyperguest') {
+        await reconcileHyperguestBooking(record);
         return;
     }
     let result;
@@ -515,7 +563,7 @@ async function reconcileConfirmation(record) {
         await releaseClaim(record, { next_check_at: null });
         return;
     }
-    if (!record.supplier_identity || record.supplier_identity !== payment.supplierIdentity()) {
+    if (!require('./checkoutSuppliers').sameSupplierAccount(record)) {
         await releaseClaim(record, { notification_status: 'review', next_check_at: null,
             action_required: 'supplier_environment_mismatch' });
         return;
@@ -542,8 +590,9 @@ async function reconcileConfirmation(record) {
             action_required: 'review_notification_details' });
         return;
     }
-    let pdfBuffer;
-    try {
+    // HyperGuest has no supplier voucher: our own confirmation is the document.
+    let pdfBuffer = null;
+    if (record.supplier !== 'hyperguest') try {
         pdfBuffer = await ratehawk.retrieveVoucher({ partner_order_id: record.partner_order_id, language: 'en' });
     } catch (error) {
         // Codes only: no guest details reach the log.
@@ -558,6 +607,8 @@ async function reconcileConfirmation(record) {
     try {
         await notification.sendVoucherConfirmation({ ...contact, reference: claimed.reference,
             ownerSubject: claimed.ownerSubject, realm: claimed.realm,
+            provider: require('./checkoutSuppliers').supplierOf(claimed),
+            ...(claimed.supplier === 'hyperguest' ? { remarks: claimed.hyperguest_booking?.remarks || [] } : {}),
             supplierReference: claimed.partner_order_id, sandbox: claimed.ziina_test,
             currency: claimed.currency, amountMinor: claimed.amount_minor, pdfBuffer });
         await releaseClaim(claimed, { notification_status: 'sent', notification_sent_at: new Date(),

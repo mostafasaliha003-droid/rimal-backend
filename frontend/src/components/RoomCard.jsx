@@ -41,13 +41,29 @@ export function CancellationPolicy({ cancellation, currency }) {
                                     {policy.end_at ? ` ${t('room.until', 'حتى')} ${formatRatehawkDateTime(policy.end_at, language) || t('nextgen.timeUnknown', 'Time unavailable')}` : ''}
                                 </span>
                                 <span className="shrink-0 break-words font-bold text-left text-slate-800" dir="ltr">
-                                    {policy.amount} {policy.currency_code || currency}
+                                    {policy.amount ?? policy.amount_show ?? policy.amount_charge} {policy.currency_code || currency}
                                 </span>
                             </li>
                         ))}
                     </ul>
                 </details>
             )}
+        </div>
+    );
+}
+
+// The hotel's own remarks (HyperGuest rates). HyperGuest asks that they are shown
+// before and after booking: here and at checkout, then in the confirmation.
+export function SupplierRemarks({ remarks }) {
+    const { t } = useLanguage();
+    const items = (Array.isArray(remarks) ? remarks : []).map(text => String(text || '').trim()).filter(Boolean);
+    if (!items.length) return null;
+    return (
+        <div data-supplier-remarks className="mt-3 rounded-xl border border-slate-200 bg-white p-3 text-xs text-slate-700">
+            <p className="mb-1.5 flex items-center gap-1.5 font-black text-slate-800"><Info size={14} aria-hidden="true" /> {t('room.hotelRemarks', 'ملاحظات الفندق')}</p>
+            <ul className="list-disc space-y-1 ps-4 leading-5">
+                {items.map((text, index) => <li key={index} dir="auto" className="whitespace-pre-line break-words">{text}</li>)}
+            </ul>
         </div>
     );
 }
@@ -239,6 +255,7 @@ export default function RoomCard({ room = {}, onBook, displayCurrency = 'USD', d
                         
                         <div className="mt-5">
                             <CancellationPolicy cancellation={currentRoom.cancellation} currency={currentRoom.currency} />
+                            <SupplierRemarks remarks={currentRoom.originalRate?.remarks} />
                         </div>
                     </div>
                 </div>

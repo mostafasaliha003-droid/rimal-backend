@@ -13,7 +13,7 @@ function escapeHtml(value) {
 
 function confirmationDetails(booking, input) {
     if (!booking || booking.status !== 'active' || booking.supplierStatus !== 'CONFIRMED'
-        || booking.provider !== 'ratehawk' || booking.bookingReference !== input.reference
+        || !require('./checkoutSuppliers').isCheckoutProvider(booking.provider) || booking.bookingReference !== input.reference
         || booking.supplierReference !== input.supplierReference || booking.email !== input.email
         || !Number.isSafeInteger(input.amountMinor) || input.amountMinor <= 0
         || minorUnits(booking.price, input.currency) !== input.amountMinor || booking.priceCurrency !== input.currency
@@ -24,7 +24,16 @@ function confirmationDetails(booking, input) {
     return { reference: input.reference, supplierReference: input.supplierReference, sandbox: input.sandbox,
         guestName: booking.customerName, hotelName: booking.hotelName, roomName: booking.roomType,
         checkin: booking.checkInDate, checkout: booking.checkOutDate,
-        amount: formatAmountMinor(input.amountMinor, input.currency), currency: input.currency };
+        amount: formatAmountMinor(input.amountMinor, input.currency), currency: input.currency,
+        // The hotel's own remarks, shown before and after booking (HyperGuest requires both).
+        remarks: (Array.isArray(input.remarks) ? input.remarks : Array.isArray(booking.supplierRemarks) ? booking.supplierRemarks : [])
+            .map(text => String(text || '').trim()).filter(Boolean).slice(0, 20) };
+}
+
+function remarksBlock(details) {
+    if (!details.remarks?.length) return '';
+    const items = details.remarks.map(text => `<li style="margin:0 0 6px">${escapeHtml(text).replace(/\n/g, '<br>')}</li>`).join('');
+    return `<div style="margin:22px 0 0;padding:16px;border:1px solid ${C.border};border-radius:12px"><p style="margin:0 0 8px;font-size:13px;font-weight:700;color:${C.plum800}">ملاحظات الفندق · Hotel remarks</p><ul dir="auto" style="margin:0;padding-inline-start:18px;font-size:12px;line-height:1.8">${items}</ul></div>`;
 }
 
 function rows(details) {
@@ -54,13 +63,15 @@ function detailRows(details) {
 function confirmationDocument(details, { symbolSrc, pdf = false }) {
     const copy = confirmationCopy(details);
     const page = pdf ? `<style>@page{size:A4;margin:14mm}${pdfFontFaces()}</style>` : '';
-    return `<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">${page}</head><body style="margin:0;background:${pdf ? C.white : C.cream};font-family:${FONT_STACK};color:${C.plum900}"><table role="presentation" width="100%" cellspacing="0" cellpadding="0"><tr><td align="center" style="padding:${pdf ? 0 : 32}px ${pdf ? 0 : 12}px"><table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:${pdf ? 760 : 640}px;background:${C.white};border:1px solid ${C.border};border-radius:20px;overflow:hidden"><tr><td style="padding:24px 30px;background:${C.cream};border-bottom:4px solid ${C.plum800}">${wordmark(symbolSrc)}</td></tr><tr><td style="padding:28px 30px">${statusPill(details.sandbox, copy.status)}<h1 style="font-size:23px;line-height:1.6;margin:14px 0 6px;color:${C.plum800}">${copy.title}</h1><p style="font-size:15px;line-height:1.8;margin:0 0 8px">مرحبًا ${escapeHtml(details.guestName)}،<br>تفاصيل حجزك المؤكد موضحة أدناه.<br><span dir="ltr">Your confirmed reservation details are below.</span></p><table width="100%" cellspacing="0" cellpadding="0">${detailRows(details)}</table><p style="margin:22px 0 0;padding:16px;background:${details.sandbox ? C.gold100 : C.lavender50};border:1px solid ${details.sandbox ? C.gold200 : C.lavender100};font-size:12px;line-height:1.9;border-radius:12px">${copy.note}</p></td></tr><tr><td style="padding:20px 30px;background:${C.sand}">${footer({ legal: true })}</td></tr></table></td></tr></table></body></html>`;
+    return `<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">${page}</head><body style="margin:0;background:${pdf ? C.white : C.cream};font-family:${FONT_STACK};color:${C.plum900}"><table role="presentation" width="100%" cellspacing="0" cellpadding="0"><tr><td align="center" style="padding:${pdf ? 0 : 32}px ${pdf ? 0 : 12}px"><table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:${pdf ? 760 : 640}px;background:${C.white};border:1px solid ${C.border};border-radius:20px;overflow:hidden"><tr><td style="padding:24px 30px;background:${C.cream};border-bottom:4px solid ${C.plum800}">${wordmark(symbolSrc)}</td></tr><tr><td style="padding:28px 30px">${statusPill(details.sandbox, copy.status)}<h1 style="font-size:23px;line-height:1.6;margin:14px 0 6px;color:${C.plum800}">${copy.title}</h1><p style="font-size:15px;line-height:1.8;margin:0 0 8px">مرحبًا ${escapeHtml(details.guestName)}،<br>تفاصيل حجزك المؤكد موضحة أدناه.<br><span dir="ltr">Your confirmed reservation details are below.</span></p><table width="100%" cellspacing="0" cellpadding="0">${detailRows(details)}</table>${remarksBlock(details)}<p style="margin:22px 0 0;padding:16px;background:${details.sandbox ? C.gold100 : C.lavender50};border:1px solid ${details.sandbox ? C.gold200 : C.lavender100};font-size:12px;line-height:1.9;border-radius:12px">${copy.note}</p></td></tr><tr><td style="padding:20px 30px;background:${C.sand}">${footer({ legal: true })}</td></tr></table></td></tr></table></body></html>`;
 }
 
 function renderConfirmationEmail(details) {
     const copy = confirmationCopy(details);
     return { subject: `${details.sandbox ? '[SANDBOX] ' : ''}تأكيد حجزك | ${BRAND.sender} | ${details.reference}`,
-        text: [copy.title, ...rows(details).map(([label, value]) => `${label}: ${value}`), '', copy.note, BRAND.support, companyLegalLine()].join('\n'),
+        text: [copy.title, ...rows(details).map(([label, value]) => `${label}: ${value}`),
+            ...(details.remarks?.length ? ['', 'ملاحظات الفندق · Hotel remarks:', ...details.remarks.map(text => `- ${text}`)] : []),
+            '', copy.note, BRAND.support, companyLegalLine()].join('\n'),
         html: confirmationDocument(details, { symbolSrc: `cid:${EMAIL_SYMBOL_CID}` }) };
 }
 

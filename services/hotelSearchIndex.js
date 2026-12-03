@@ -152,7 +152,7 @@ function escapeRegex(value) {
     return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-async function findHotelSuggestions(query, { Hotel, language = 'en', limit = 5 } = {}) {
+async function findHotelSuggestions(query, { Hotel, language = 'en', limit = 5, providers = ['ratehawk'] } = {}) {
     const normalized = normalizeHotelSearchText(query);
     if (normalized.length < 2 || normalized.length > 160 || !Hotel || typeof Hotel.find !== 'function') return [];
 
@@ -176,7 +176,7 @@ async function findHotelSuggestions(query, { Hotel, language = 'en', limit = 5 }
     // Exact prefixes and localized names get a separate candidate window: common
     // trigrams in a large inventory must not crowd out the property actually typed.
     const find = branches => Hotel.find({
-        provider: 'ratehawk',
+        provider: providers.length === 1 ? providers[0] : { $in: providers },
         deleted: { $ne: true },
         'staticData.deleted': { $ne: true },
         $or: branches

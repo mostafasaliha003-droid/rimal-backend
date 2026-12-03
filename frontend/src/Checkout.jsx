@@ -4,7 +4,7 @@ import GuestForm from './components/GuestForm';
 import LiveBookingStatus from './components/LiveBookingStatus';
 import SupportContactLink from './components/SupportContactLink';
 import BookingAPI from './services/bookingApi';
-import { CancellationPolicy } from './components/RoomCard';
+import { CancellationPolicy, SupplierRemarks } from './components/RoomCard';
 import PriceDisplay from './components/PriceDisplay';
 import { trackBookingEvent } from './services/analytics';
 import { useLanguage } from './i18n';
@@ -108,6 +108,7 @@ function BookingSummary({ booking, room, total, currency, displayCurrency, displ
                     </div>
 
                     <CancellationPolicy cancellation={room.cancellation} currency={room.currency} />
+                    <SupplierRemarks remarks={room.originalRate?.remarks} />
                 </div>
             </div>
         </aside>
