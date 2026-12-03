@@ -227,7 +227,10 @@ function listPayload({ agencyReference, clientEmail, dates, page = 1, limit = LI
 }
 
 function supplierErrorFrom(data, httpStatus) {
-    const details = Array.isArray(data?.errorDetails) ? data.errorDetails : [];
+    // errorDetails is a list of { field, message }, or one sentence (BN.402 names
+    // the real booking rate there).
+    const details = Array.isArray(data?.errorDetails) ? data.errorDetails
+        : typeof data?.errorDetails === 'string' ? [{ field: null, message: data.errorDetails.slice(0, 1000) }] : [];
     return {
         httpStatus,
         code: data?.errorCode != null ? String(data.errorCode) : null,

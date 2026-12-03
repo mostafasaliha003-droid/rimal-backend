@@ -85,18 +85,18 @@ function input(rate, context, extra = {}) {
     };
 }
 
-test('a HyperGuest room goes from prebook to a Ziina payment at the price the guest saw (BAR floor)', async context => {
+test('a HyperGuest room goes from prebook to a Ziina payment at the price the guest saw (below BAR, CUG)', async context => {
     const scenario = environment(context);
     const { prebooked, rate } = await prebookedOffer(context);
-    assert.equal(rate.customer_display_amount, 110);
+    assert.equal(rate.customer_display_amount, 107);
     const result = await checkout.createCheckout(input(rate, prebooked.prebook_context), crypto.randomUUID(), '192.0.2.10', identity);
     assert.equal(result.status, 'awaiting_payment');
     assert.equal(result.payment_url, 'https://pay.ziina.com/test');
-    assert.equal(scenario.intent.mock.calls[0].arguments[0].amount, 110);
+    assert.equal(scenario.intent.mock.calls[0].arguments[0].amount, 107);
     const record = scenario.record;
     assert.equal(record.supplier, 'hyperguest');
     assert.equal(record.supplier_identity, hyperguestIdentity(process.env));
-    assert.equal(record.amount_minor, 11000);
+    assert.equal(record.amount_minor, 10700);
     assert.equal(record.hyperguest_booking.propertyId, 19912);
     assert.match(record.hyperguest_booking.agencyReference, /^PS-HG-\d{8}-[0-9A-F]{8}$/);
     assert.deepEqual(record.hyperguest_booking.rooms[0].selection.expectedPrice, { amount: 100, currency: 'USD' });
@@ -104,6 +104,17 @@ test('a HyperGuest room goes from prebook to a Ziina payment at the price the gu
     assert.equal(record.prebook_snapshot.cancellation_info.policies.length, 2);
     assert.equal(record.booking_process_id, undefined, 'no RateHawk booking form');
     assert.equal(JSON.stringify(record).includes('guest@example.com'), false, 'guest details are encrypted');
+});
+
+test('with HYPERGUEST_ENFORCE_BAR=true checkout charges BAR, not less', async context => {
+    const scenario = environment(context);
+    process.env.HYPERGUEST_ENFORCE_BAR = 'true';
+    context.after(() => { delete process.env.HYPERGUEST_ENFORCE_BAR; });
+    const { prebooked, rate } = await prebookedOffer(context);
+    assert.equal(rate.customer_display_amount, 110);
+    await checkout.createCheckout(input(rate, prebooked.prebook_context), crypto.randomUUID(), '192.0.2.10', identity);
+    assert.equal(scenario.intent.mock.calls[0].arguments[0].amount, 110);
+    assert.equal(scenario.record.amount_minor, 11000);
 });
 
 test('HyperGuest checkout refuses a changed total, another room, and is off unless booking is switched on', async context => {

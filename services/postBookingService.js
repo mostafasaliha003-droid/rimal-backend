@@ -327,6 +327,7 @@ async function submitHyperguestCancellation(partnerId, checkout, acceptedPenalty
     const reason = 'Guest cancellation via Pillow Stays';
     try {
         const simulation = await service.simulateCancel({ bookingId, reason });
+        if (simulation.cancelled) return { success: true, pending: false };
         const expected = hyperguestPenaltyInBilling(checkout, acceptedPenalty);
         if (simulation.ok && simulation.penalty && expected
             && simulation.penalty.currency === expected.currency && simulation.penalty.amount > expected.amount * 1.01 + 0.01) {

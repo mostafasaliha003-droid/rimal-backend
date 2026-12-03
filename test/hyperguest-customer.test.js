@@ -110,10 +110,14 @@ test('rooms are combined per requested room; enough rooms of a type must be free
     assert.deepEqual(combos[0].map(item => item.roomId), [1, 2]);
 });
 
-test('a rate is priced in the guest currency, never below BAR, and the floor only binds HyperGuest rates', () => {
+test('a rate is priced in the guest currency, below BAR unless BAR is enforced, and the floor only binds HyperGuest rates', () => {
     const criteria = { rooms: [{ adults: 2, childrenAges: [] }] };
     const hotel = { staticData: { hyperguest: { timezone: 'UTC', rooms: {} } } };
-    const belowBar = rates.buildRate([offer({ net: 100, displayNet: 367.25, rate: 3.6725, bar: 120, displayCurrency: 'AED' })], { hotel, criteria, currency: 'AED' });
+    // Default (CUG): net + 7%, even below BAR.
+    const cug = rates.buildRate([offer({ net: 100, displayNet: 367.25, rate: 3.6725, bar: 120, displayCurrency: 'AED' })], { hotel, criteria, currency: 'AED' });
+    assert.equal(cug.payment_options.payment_types[0].customer_price_floor, '392.96');
+    assert.deepEqual(payment.customerPrice(cug), { amount: 392.96, currency: 'AED' });
+    const belowBar = rates.buildRate([offer({ net: 100, displayNet: 367.25, rate: 3.6725, bar: 120, displayCurrency: 'AED' })], { hotel, criteria, currency: 'AED', enforceBar: true });
     const type = belowBar.payment_options.payment_types[0];
     assert.equal(type.currency_code, 'AED');
     assert.equal(type.amount, '367.25');
@@ -122,7 +126,7 @@ test('a rate is priced in the guest currency, never below BAR, and the floor onl
     assert.equal(belowBar.meal, 'breakfast');
     assert.deepEqual(belowBar.remarks, ['Shown before and after booking']);
     assert.match(belowBar.book_hash, /^h-hg1-/);
-    const aboveBar = rates.buildRate([offer({ net: 100, bar: 101 })], { hotel, criteria, currency: 'USD' });
+    const aboveBar = rates.buildRate([offer({ net: 100, bar: 101 })], { hotel, criteria, currency: 'USD', enforceBar: true });
     assert.deepEqual(payment.customerPrice(aboveBar), { amount: 107, currency: 'USD' });
     // Someone else's rate with a "floor" field is priced as usual.
     const foreign = { payment_options: { payment_types: [{ type: 'deposit', amount: '100', currency_code: 'USD', customer_price_floor: '999' }] } };
@@ -169,14 +173,14 @@ test('hotel page → prebook: a lower HyperGuest price keeps the price the guest
     const page = await service.hotelPage(hotel, { checkin: '2027-01-20', checkout: '2027-01-22', guests: [{ adults: 2 }], residency: 'ae', currency: 'USD' });
     assert.equal(page.rates.length, 1);
     const rate = page.rates[0];
-    assert.equal(rate.customer_display_amount, 110);
+    assert.equal(rate.customer_display_amount, 107, 'net + 7%, below BAR 110 (BAR not enforced)');
     assert.equal(rate.payment_options.payment_types[0].cancellation_penalties.free_cancellation_before, '2027-01-18T00:00:00');
     const result = await service.prebook(rate.book_hash, rate.offer_context);
     assert.equal(prebookRequest.propertyId, 19912);
     assert.equal(prebookRequest.nationality, 'AE');
     const prebooked = result.hotels[0].rates[0];
     assert.match(prebooked.book_hash, /^p-hg1-/);
-    assert.equal(prebooked.customer_display_amount, 110);
+    assert.equal(prebooked.customer_display_amount, 107);
     assert.equal(result.changes.price_changed, false);
     const context = service.readContext(result.prebook_context, prebooked.book_hash, ['prebook']);
     assert.equal(context.hyperguest.rooms[0].selection.expectedPrice.amount, 95);
@@ -283,6 +287,12 @@ test('HyperGuest cancellation: simulate first; a higher penalty stops it; a lost
         { success: false, pending: true, error: 'supplier_outcome_unknown' });
     assert.deepEqual(await postBooking.submitHyperguestCancellation('HG-5', checkout, accepted, { service: service(null, 'not_cancelled') }),
         { success: false, pending: false, error: 'supplier_cancellation_refused' });
+    // A "simulation" HyperGuest did not mark as one may have cancelled for real.
+    let cancelCalled = false;
+    assert.deepEqual(await postBooking.submitHyperguestCancellation('HG-5', checkout, accepted, { service: {
+        simulateCancel: async () => ({ ok: true, simulated: false, cancelled: true, penalty: { amount: 0, currency: 'USD' } }),
+        cancel: async () => { cancelCalled = true; return { status: 'not_cancelled' }; } } }), { success: true, pending: false });
+    assert.equal(cancelCalled, false);
     assert.equal(postBooking.cancellationEnabledFor({ supplier: 'hyperguest' }, ENV), false);
     assert.equal(postBooking.cancellationEnabledFor({ supplier: 'hyperguest' }, { ...ENV, HYPERGUEST_BOOKING_ENABLED: 'true' }), true);
 });

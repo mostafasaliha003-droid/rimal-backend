@@ -164,6 +164,14 @@ async function runTest(test, { env, outDir, cancelAfter, hotelTimeZone }) {
     return { id: test.id, title: test.title, result: log.result, bookingId: log.hyperguestBookingId ?? null, error: log.error || null, file };
 }
 
+// Every test's latest log in the folder, so a rerun of one test keeps the others.
+function resultsInFolder(outDir) {
+    return fs.readdirSync(outDir).filter(name => /^\d{2}-.+\.json$/.test(name)).sort().map(name => {
+        const log = JSON.parse(fs.readFileSync(path.join(outDir, name), 'utf8'));
+        return { id: log.test, title: log.title, result: log.result, bookingId: log.hyperguestBookingId ?? null, error: log.error || null };
+    });
+}
+
 function report(results, outDir) {
     const lines = ['# HyperGuest certification run', '', `Run: ${new Date().toISOString()} · Property ${PROPERTY_ID}`, '',
         '| # | Test | Result | HyperGuest booking ID | Error |', '|---|---|---|---|---|'];
@@ -189,7 +197,7 @@ async function main() {
         results.push(result);
         console.log(`#${result.id} ${result.result}${result.bookingId ? ` booking ${result.bookingId}` : ''}${result.error ? ` (${result.error.code || result.error.status || 'error'})` : ''}`);
     }
-    report(results, outDir);
+    report(only.length ? resultsInFolder(outDir) : results, outDir);
     console.log(`Logs: ${outDir}`);
     process.exitCode = results.every(item => item.result === 'passed') ? 0 : 1;
 }

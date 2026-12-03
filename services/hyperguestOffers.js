@@ -3,7 +3,8 @@
 // Turns a HyperGuest search 2.0 result into Pillow Stays offers:
 // board basis, taxes (included vs payable at the hotel), remarks, the
 // cancellation schedule and the customer price. We buy at Net; the price shown
-// to the customer is never below BAR when HyperGuest returns one (rate parity).
+// to the customer is never below BAR when HYPERGUEST_ENFORCE_BAR is on (rate parity;
+// off by default, because we are a CUG).
 
 const BOARD_LABELS = Object.freeze({
     RO: { en: 'Room only', ar: 'غرفة فقط' },
@@ -111,16 +112,17 @@ function cancellationOf(policies, { checkIn, totalPrice, currency, nightlyPrices
     };
 }
 
-// Same markup as every other Pillow Stays rate (paymentService.B2C_MARKUP_PERCENT);
-// paymentService applies the BAR floor again before any price is charged.
+// Same markup as every other Pillow Stays rate (paymentService.B2C_MARKUP_PERCENT).
+// BAR is a floor only when enforceBar is set (HYPERGUEST_ENFORCE_BAR); as a CUG
+// member we may sell below it. paymentService applies the floor again at payment.
 const DEFAULT_MARKUP_PERCENT = 7;
-function customerPriceFor({ net, bar }, { markupPercent = DEFAULT_MARKUP_PERCENT } = {}) {
+function customerPriceFor({ net, bar }, { markupPercent = DEFAULT_MARKUP_PERCENT, enforceBar = false } = {}) {
     const marked = Math.ceil(net * (1 + Number(markupPercent) / 100) * 100 - 1e-6) / 100;
-    if (bar != null && marked < bar) return { amount: money(bar), basis: 'bar_floor' };
+    if (enforceBar && bar != null && marked < bar) return { amount: money(bar), basis: 'bar_floor' };
     return { amount: marked, basis: 'net_plus_markup' };
 }
 
-function normalizeSearchResult(payload, { checkIn, currency, markupPercent } = {}) {
+function normalizeSearchResult(payload, { checkIn, currency, markupPercent, enforceBar = false } = {}) {
     const results = Array.isArray(payload?.results) ? payload.results : [];
     const offers = [];
     for (const property of results) {
@@ -135,7 +137,7 @@ function normalizeSearchResult(payload, { checkIn, currency, markupPercent } = {
                 const rateCurrency = prices.net?.currency || currency;
                 const nightlyNet = (Array.isArray(rate?.nightlyBreakdown) ? rate.nightlyBreakdown : [])
                     .map(night => money(night?.prices?.net?.price)).filter(value => value != null);
-                const customer = customerPriceFor({ net, bar }, { markupPercent });
+                const customer = customerPriceFor({ net, bar }, { markupPercent, enforceBar });
                 // HyperGuest prices in the hotel's currency (what it bills us) and
                 // converts each amount into the searched currency (searchCurrency).
                 const searchNet = money(prices.net?.searchCurrency);

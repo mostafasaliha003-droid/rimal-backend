@@ -74,11 +74,14 @@ function amountOf(value) {
     return null;
 }
 
-// Pre-book answers (HyperGuest Hub docs): same price = the room comes back as it
-// is; lower price = the room comes back at the new price with a priceChange
-// object; higher price or no availability = the whole pre-book fails. So a
-// successful pre-book never asks the guest for more money. Room by room, book with
-// the price pre-book returned; keep the searched price when the room is unchanged.
+// Pre-book answers. Hub docs: same price = the room as it is; lower = the new
+// price with a priceChange object; higher or unavailable = the pre-book fails.
+// Development API (3 Dec 2026): pre-book succeeded whatever expectedPrice we sent,
+// echoed it in payment.chargeAmount, and never sent priceChange; its
+// prices.net.price is not binding either (a package rate pre-booked at 79.20 was
+// created at the searched 75.24). Create is the strict check (BN.402, handled in
+// book()). So: honour a priceChange when one comes, otherwise book at the searched
+// price; prices.net.price is kept only for the logs.
 function confirmedSelections(preBookData, requestedRooms) {
     const content = preBookData?.content || preBookData || {};
     const returned = Array.isArray(content.rooms) ? content.rooms : [];
@@ -99,6 +102,7 @@ function confirmedSelections(preBookData, requestedRooms) {
             ...requested,
             expectedPrice: { amount, currency },
             confirmedByPreBook: Boolean(match),
+            ...(amountOf(match?.prices?.net) != null ? { preBookNet: amountOf(match.prices.net) } : {}),
             ...(changed ? { priceChange: changed } : {})
         };
     });
@@ -158,8 +162,13 @@ function paymentDetailsFrom(env = process.env) {
     };
 }
 
-function buildCreatePayload({ propertyId, checkIn, checkOut, rooms, confirmed, leadGuest, agencyReference, specialRequests, env }) {
+function buildCreatePayload({ propertyId, checkIn, checkOut, rooms, confirmed, leadGuest, agencyReference, specialRequests, nationality, env }) {
     const lead = leadGuest || {};
+    // HyperGuest prices the booking for the lead guest's contact country, not for
+    // any nationality field (tested 3 Dec 2026: country AE booked a Japan rate at
+    // the AE price, BN.402; country JP booked it at the Japan price). So the
+    // country is the searched nationality; the street address stays our office.
+    const country = /^[A-Z]{2}$/.test(String(nationality || '')) ? nationality : lead.country;
     return {
         dates: { from: checkIn, to: checkOut },
         propertyId: Number(propertyId),
@@ -168,8 +177,9 @@ function buildCreatePayload({ propertyId, checkIn, checkOut, rooms, confirmed, l
             title: lead.title || 'MR',
             name: { first: lead.firstName, last: lead.lastName },
             contact: {
-                address: lead.address, city: lead.city, country: lead.country, email: lead.email,
-                phone: lead.phone, state: lead.state, zip: lead.zip
+                address: lead.address, city: lead.city, country, email: lead.email,
+                phone: lead.phone, state: lead.state, zip: lead.zip,
+                ...(/^[A-Z]{2}$/.test(String(nationality || '')) ? { nationality } : {})
             }
         },
         reference: { agency: agencyReference },
@@ -209,6 +219,16 @@ function findInList(listData, agencyReference) {
 // and returns null rather than guess; callers then rely on the booked policy.
 function penaltyFromCancelResponse(data) {
     const content = data?.content || data || {};
+    // Seen on the development API (3 Dec 2026): what HyperGuest charges us after
+    // the cancellation is content.payment.chargeAmount { price, currency }: 0 inside
+    // free cancellation, the penalty otherwise. Same field in a simulation.
+    const charged = content.payment?.chargeAmount;
+    if (charged && typeof charged === 'object') {
+        const amount = amountOf(charged);
+        if (amount != null && amount >= 0 && /^[A-Z]{3}$/.test(String(charged.currency || ''))) {
+            return { amount: Math.round(amount * 100) / 100, currency: charged.currency };
+        }
+    }
     for (const key of ['penalty', 'cancellationPenalty', 'cancellationFee', 'fee', 'charge', 'penaltyAmount']) {
         const value = content[key];
         const amount = amountOf(value);
@@ -218,6 +238,34 @@ function penaltyFromCancelResponse(data) {
         }
     }
     return null;
+}
+
+// BN.402 on create: "Expected price sent on booking request (92.94 USD) does not
+// match booking rate: 114.94 USD [Room: 31447, RatePlan: 865906]". Returns the
+// real rate per room and rate plan, or null for any other error.
+function bookingRatesFrom(error) {
+    if (String(error?.code || '') !== 'BN.402') return null;
+    const text = (error.details || []).map(detail => detail?.message || '').join(' ');
+    const pattern = /does not match booking rate:\s*([\d.]+)\s*([A-Z]{3})\s*\[Room:\s*(\d+),\s*RatePlan:\s*([\d.]+)\]/g;
+    const rates = [];
+    for (const match of text.matchAll(pattern)) {
+        const amount = Number(match[1]);
+        if (Number.isFinite(amount) && amount > 0) rates.push({ amount, currency: match[2], roomId: match[3], ratePlanId: match[4] });
+    }
+    return rates.length ? rates : null;
+}
+
+// The rooms at HyperGuest's real rates, only when none of them costs more.
+function lowerRates(rooms, real) {
+    const changes = [];
+    const next = rooms.map((room, index) => {
+        const found = real.find(item => item.roomId === String(room.roomId) && item.ratePlanId === String(room.ratePlanId));
+        if (!found) return room;
+        if (found.currency !== room.expectedPrice.currency || !(found.amount < room.expectedPrice.amount)) return null;
+        changes.push({ room: index + 1, field: 'price', from: room.expectedPrice.amount, to: found.amount, currency: found.currency, direction: 'lower' });
+        return { ...room, expectedPrice: { amount: found.amount, currency: found.currency } };
+    });
+    return next.every(Boolean) && changes.length ? { rooms: next, changes } : null;
 }
 
 function createHyperguestBookingService({
@@ -260,10 +308,26 @@ function createHyperguestBookingService({
             // Never book at a higher price than the guest agreed to.
             return { status: 'needs_customer_confirmation', stage: 'prebook', agencyReference, preBook: pre, changes: pre.changes };
         }
-        const payload = buildCreatePayload({ ...request, confirmed: pre.rooms, agencyReference, env });
+        let confirmed = pre.rooms;
+        let payload = buildCreatePayload({ ...request, confirmed, agencyReference, env });
         let response;
+        let repriced = null;
         try {
             response = await client.createBooking(payload);
+            // Create is HyperGuest's strict price check: BN.402 names the real rate.
+            // Lower: book once more at that rate (the guest keeps the price they
+            // paid). Higher: fail, so the guest is refunded.
+            const real = !response.ok && !response.outcomeUnknown ? bookingRatesFrom(response.error) : null;
+            const rebooked = real && lowerRates(confirmed, real);
+            if (rebooked) {
+                repriced = rebooked.changes;
+                confirmed = rebooked.rooms;
+                payload = buildCreatePayload({ ...request, confirmed, agencyReference, env });
+                response = await client.createBooking(payload);
+            } else if (real) {
+                return { status: 'failed', stage: 'book', agencyReference, preBook: pre, response,
+                    error: { ...response.error, code: 'hyperguest_price_increased' } };
+            }
         } catch (error) {
             if (error.outcomeUnknown) {
                 const settled = await settleByBookingList(agencyReference);
@@ -275,7 +339,8 @@ function createHyperguestBookingService({
             return {
                 status: bookingStatusFrom(response.data) === 'failed' ? 'failed' : 'confirmed',
                 stage: 'book', agencyReference, preBook: pre,
-                bookingId: bookingIdFrom(response.data), supplierStatus: bookingStatusFrom(response.data), response
+                bookingId: bookingIdFrom(response.data), supplierStatus: bookingStatusFrom(response.data), response,
+                ...(repriced ? { repriced } : {})
             };
         }
         if (response.outcomeUnknown) {
@@ -289,7 +354,12 @@ function createHyperguestBookingService({
     async function simulateCancel({ bookingId, reason } = {}) {
         if (bookingId == null) throw fail('hyperguest_booking_id_required');
         const response = await client.cancelBooking({ bookingId, reason, simulation: true });
-        return { ok: response.ok, response, error: response.error, penalty: response.ok ? penaltyFromCancelResponse(response.data) : null };
+        if (!response.ok) return { ok: false, response, error: response.error, penalty: null };
+        // A simulation answers status "Cancelled" with cancelSimulation: true. Without
+        // that flag, treat the booking as really cancelled.
+        const simulated = (response.data?.content || response.data)?.cancelSimulation === true;
+        return { ok: true, response, simulated, cancelled: !simulated && bookingStatusFrom(response.data) === 'cancelled',
+            penalty: penaltyFromCancelResponse(response.data) };
     }
 
     async function cancel({ bookingId, nonRefundable = false, reason } = {}) {
@@ -330,6 +400,8 @@ function createHyperguestBookingService({
 
 module.exports = {
     birthDateForAge,
+    bookingRatesFrom,
+    lowerRates,
     bookingStatusFrom,
     penaltyFromCancelResponse,
     buildCreatePayload,

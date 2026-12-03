@@ -15,7 +15,7 @@ const crypto = require('node:crypto');
 const { defaultClient } = require('./hyperguestClient');
 const { normalizeSearchResult, BOARD_LABELS } = require('./hyperguestOffers');
 const { createHyperguestBookingService } = require('./hyperguestBookingService');
-const { hidFor, roomIdentityFor } = require('./hyperguestCatalog');
+const { hidFor, roomIdentityFor, hyperguestBarEnforced } = require('./hyperguestCatalog');
 const { hyperguestIdentity } = require('./checkoutSuppliers');
 const payment = require('./paymentService');
 
@@ -226,7 +226,7 @@ function roomLabel(picks) {
     return label.slice(0, 256);
 }
 
-function buildRate(picks, { hotel, criteria, currency }) {
+function buildRate(picks, { hotel, criteria, currency, enforceBar = false }) {
     const timeZone = hotel?.staticData?.hyperguest?.timezone || 'UTC';
     const rooms = hotel?.staticData?.hyperguest?.rooms || {};
     const board = picks[0].board.code;
@@ -252,9 +252,11 @@ function buildRate(picks, { hotel, criteria, currency }) {
         cancellation_penalties: cancellationPenalties(picks, timeZone),
         tax_data: { taxes: taxData(picks, currency) }
     };
-    // Rate parity: the guest never pays less than HyperGuest's BAR.
+    // Rate parity (HYPERGUEST_ENFORCE_BAR): the guest never pays less than BAR.
+    // Off by default: as a CUG member we may sell below BAR, so the floor is
+    // simply our marked-up price.
     const marked = payment.customerPrice({ payment_options: { payment_types: [paymentType] } }).amount;
-    paymentType.customer_price_floor = decimal(Math.max(marked, bar ?? 0));
+    paymentType.customer_price_floor = decimal(enforceBar ? Math.max(marked, bar ?? 0) : marked);
     const bedding = sameRoom ? rooms[String(picks[0].roomId)]?.bedding : '';
     const remarks = [...new Set(picks.flatMap(offer => offer.remarks))];
     return {
@@ -325,7 +327,8 @@ function createHyperguestRates({
             propertyIds: [...byProperty.keys()], nationality: criteria.nationality, currency: criteria.currency
         });
         if (!response.ok) throw Object.assign(fail('hyperguest_search_unavailable', 502), { supplier: response.error });
-        const offers = normalizeSearchResult(response.data, { checkIn: criteria.checkin, currency: criteria.currency })
+        const enforceBar = hyperguestBarEnforced(env);
+        const offers = normalizeSearchResult(response.data, { checkIn: criteria.checkin, currency: criteria.currency, enforceBar })
             // Only rooms priced in a currency we can charge.
             .filter(offer => offer.display.currency === criteria.currency && offer.display.net > 0);
         const original_request_params = { checkin: criteria.checkin, checkout: criteria.checkout, guests: criteria.guests,
@@ -334,7 +337,7 @@ function createHyperguestRates({
         for (const [propertyId, hotel] of byProperty) {
             const own = offers.filter(offer => Number(offer.propertyId) === propertyId);
             const rates = combinations(own, criteria.rooms)
-                .map(picks => buildRate(picks, { hotel, criteria, currency: criteria.currency }))
+                .map(picks => buildRate(picks, { hotel, criteria, currency: criteria.currency, enforceBar }))
                 .sort((a, b) => Number(a.payment_options.payment_types[0].customer_price_floor) - Number(b.payment_options.payment_types[0].customer_price_floor));
             if (!rates.length) continue;
             const hid = hidFor(propertyId);

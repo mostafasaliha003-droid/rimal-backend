@@ -46,6 +46,12 @@ function hyperguestBookingEnabled(env = process.env) {
     return hyperguestEnabled(env) && env.HYPERGUEST_BOOKING_ENABLED === 'true';
 }
 
+// Rate parity. We are registered with HyperGuest as a closed user group (CUG,
+// 3 Dec 2026), so members may be sold below BAR: off unless set to "true".
+function hyperguestBarEnforced(env = process.env) {
+    return String(env.HYPERGUEST_ENFORCE_BAR || '').trim().toLowerCase() === 'true';
+}
+
 // Properties to keep in our catalogue. Development: the certification property
 // only. Live: an explicit list until the full hotels.json import exists.
 function configuredPropertyIds(env = process.env) {
@@ -269,6 +275,7 @@ function createHyperguestCatalog({
 }
 
 module.exports = {
+    hyperguestBarEnforced,
     PROVIDER,
     HID_BASE,
     hidFor,

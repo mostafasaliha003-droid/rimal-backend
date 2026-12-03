@@ -86,8 +86,9 @@ test('masking hides the token, card numbers and CVV but keeps other numbers', ()
     assert.equal(masked.bookingId, 123456);
 });
 
-test('customer price never goes below BAR', () => {
-    assert.deepEqual(customerPriceFor({ net: 188.12, bar: 228 }, { markupPercent: 10 }), { amount: 228, basis: 'bar_floor' });
+test('customer price: below BAR by default (CUG); never below BAR when enforced', () => {
+    assert.deepEqual(customerPriceFor({ net: 188.12, bar: 228 }, { markupPercent: 10 }), { amount: 206.94, basis: 'net_plus_markup' });
+    assert.deepEqual(customerPriceFor({ net: 188.12, bar: 228 }, { markupPercent: 10, enforceBar: true }), { amount: 228, basis: 'bar_floor' });
     // Rounded up to the cent, so the markup is never short.
     assert.deepEqual(customerPriceFor({ net: 122.27, bar: 135.86 }, { markupPercent: 15 }), { amount: 140.62, basis: 'net_plus_markup' });
     assert.deepEqual(customerPriceFor({ net: 122.27, bar: 120 }), { amount: 130.83, basis: 'net_plus_markup' });
@@ -132,7 +133,7 @@ test('search normalisation keeps board, remarks, package flag and what prebook n
     assert.equal(offers[0].board.label.en, 'Full board');
     assert.equal(offers[0].isPackageRate, true);
     assert.deepEqual(offers[0].remarks, ['Shown before and after booking', 'Rate remark']);
-    assert.equal(offers[0].prices.customer, 83.6);
+    assert.equal(offers[0].prices.customer, 82.77, 'net + 10%, below BAR (83.60) because BAR is not enforced');
     assert.deepEqual(offers[0].supplierSelection.expectedPrice, { amount: 75.24, currency: 'USD' });
 });
 
@@ -262,4 +263,84 @@ test('a refused cancellation of a non-refundable booking gives the guest a clear
     assert.equal(result.status, 'not_cancelled');
     assert.match(result.customerMessage.en, /non-refundable/);
     assert.ok(result.customerMessage.ar);
+});
+
+// Shapes below are copied from the development API answers of 3 Dec 2026.
+
+test('create prices the booking for the guest nationality: contact country = nationality, office address kept', async () => {
+    let sent;
+    const client = stubClient({ create: async payload => { sent = payload; return { ok: true, data: { content: { bookingId: 3660894, status: 'Confirmed' } } }; } });
+    const service = createHyperguestBookingService({ client, env: VCC });
+    await service.book({ ...bookingRequest, nationality: 'JP' });
+    assert.equal(sent.leadGuest.contact.country, 'JP');
+    assert.equal(sent.leadGuest.contact.nationality, 'JP');
+    assert.equal(sent.leadGuest.contact.address, 'A');
+    assert.equal(sent.leadGuest.contact.city, 'Dubai');
+});
+
+const bn402 = (expected, real, roomId = 31447, ratePlanId = 865905) => ({ ok: false, httpStatus: 400, error: { httpStatus: 400, code: 'BN.402', message: 'Validation Error',
+    details: [{ field: null, message: `Expected price sent on booking request (${expected} USD) does not match booking rate: ${real} USD [Room: ${roomId}, RatePlan: ${ratePlanId}]` }] } });
+
+test('BN.402 with a lower real rate: booked once more at that rate; a higher rate fails and is never retried', async () => {
+    const sent = [];
+    const lower = stubClient({ create: async payload => { sent.push(payload.rooms[0].expectedPrice.amount);
+        return sent.length === 1 ? bn402(75.24, 72.22) : { ok: true, data: { content: { bookingId: 8, status: 'Confirmed' } } }; } });
+    const ok = await createHyperguestBookingService({ client: lower, env: VCC }).book(bookingRequest);
+    assert.equal(ok.status, 'confirmed');
+    assert.deepEqual(sent, [75.24, 72.22]);
+    assert.deepEqual(ok.repriced, [{ room: 1, field: 'price', from: 75.24, to: 72.22, currency: 'USD', direction: 'lower' }]);
+
+    let calls = 0;
+    const higher = stubClient({ create: async () => { calls += 1; return bn402(75.24, 121); } });
+    const refused = await createHyperguestBookingService({ client: higher, env: VCC }).book(bookingRequest);
+    assert.equal(refused.status, 'failed');
+    assert.equal(refused.stage, 'book');
+    assert.equal(refused.error.code, 'hyperguest_price_increased');
+    assert.equal(calls, 1);
+
+    // Another validation error is a plain failure, not a reprice.
+    let other = 0;
+    const invalid = stubClient({ create: async () => { other += 1; return { ok: false, httpStatus: 400, error: { code: 'BN.402', details: [{ message: 'leadGuest.name is required' }] } }; } });
+    assert.equal((await createHyperguestBookingService({ client: invalid, env: VCC }).book(bookingRequest)).status, 'failed');
+    assert.equal(other, 1);
+});
+
+test('a BN.402 errorDetails sentence reaches the caller', async () => {
+    const http = fakeHttp(() => ({ status: 400, data: { error: 'Validation Error', errorCode: 'BN.402',
+        errorDetails: 'Expected price sent on booking request (92.94 USD) does not match booking rate: 114.94 USD [Room: 31447, RatePlan: 865906]' } }));
+    const client = createHyperguestClient({ http, env: ENV, log: silent });
+    const response = await client.createBooking({ propertyId: 19912 });
+    assert.equal(response.ok, false);
+    assert.match(response.error.details[0].message, /booking rate: 114\.94 USD/);
+});
+
+test('cancel answers: the penalty is payment.chargeAmount; a simulation counts only with cancelSimulation: true', async () => {
+    const answer = (price, extra = {}) => ({ content: { status: 'Cancelled', payment: { type: 'credit_card', chargeAmount: { price, currency: 'USD' } }, bookingId: 3660857, ...extra } });
+    assert.deepEqual(penaltyFromCancelResponse(answer(71.82)), { amount: 71.82, currency: 'USD' });
+    assert.deepEqual(penaltyFromCancelResponse(answer(0)), { amount: 0, currency: 'USD' });
+    const client = stubClient({ create: async () => ({}) });
+    client.cancelBooking = async () => ({ ok: true, data: answer(71.82, { cancelSimulation: true }) });
+    const simulated = await createHyperguestBookingService({ client, env: VCC }).simulateCancel({ bookingId: 3660857 });
+    assert.equal(simulated.simulated, true);
+    assert.equal(simulated.cancelled, false, 'status "Cancelled" in a simulation does not mean cancelled');
+    assert.deepEqual(simulated.penalty, { amount: 71.82, currency: 'USD' });
+    client.cancelBooking = async () => ({ ok: true, data: answer(0) });
+    const real = await createHyperguestBookingService({ client, env: VCC }).simulateCancel({ bookingId: 3660857 });
+    assert.equal(real.simulated, false);
+    assert.equal(real.cancelled, true, 'no simulation flag: treat as really cancelled');
+});
+
+test('booking list statuses as HyperGuest sends them', async () => {
+    const { supplierState } = require('../services/hyperguestCheckoutBooking');
+    const client = stubClient({ create: async () => ({}) });
+    client.listBookings = async () => ({ ok: true, data: { content: { bookings: [
+        { status: 'Confirmed', bookingId: 3660850, reference: { agency: 'PS-HG-20261203-FDA447DB' } },
+        { status: 'Cancelled', bookingId: 3660860, reference: { agency: 'PS-HG-20261203-4114187F' } }
+    ] } } });
+    const service = createHyperguestBookingService({ client, env: VCC });
+    const confirmed = await service.findBooking('PS-HG-20261203-FDA447DB');
+    assert.deepEqual([confirmed.bookingId, confirmed.status, supplierState(confirmed.status)], [3660850, 'confirmed', 'confirmed']);
+    const cancelled = await service.findBooking('PS-HG-20261203-4114187F');
+    assert.deepEqual([cancelled.bookingId, supplierState(cancelled.status)], [3660860, 'cancelled']);
+    assert.equal((await service.findBooking('PS-HG-20261203-00000000')).booking, null);
 });
