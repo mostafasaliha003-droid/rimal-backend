@@ -1,13 +1,14 @@
 'use strict';
 
-// HyperGuest demand API (search 2.0, booking 2.0, static content).
+// HyperGuest demand API (search 2.0, pre-book 2.1, booking 2.0, static content).
 //
-// Endpoint shapes were confirmed against the development API on 2026-12-03:
+// Endpoint shapes (Hub documentation, confirmed against the development API on 2026-12-03):
 //   GET  search-api.hyperguest.io/2.0/?checkIn&nights&guests&hotelIds&customerNationality&currency
-//   POST book-api.hyperguest.com/2.0/booking/pre-book   { search: { dates, pax, propertyId }, rooms }
+//   POST book-api.hyperguest.com/2.1/booking/pre-book   { search: { dates, propertyId }, rooms: [{ roomId, ratePlanId, pax, expectedPrice }] }
+//        (2.1 rejects search.pax; same price = room as is, lower = new price + priceChange, higher/unavailable = error)
 //   POST book-api.hyperguest.com/2.0/booking/create     { dates, propertyId, leadGuest, reference, rooms, paymentDetails }
-//   POST book-api.hyperguest.com/2.0/booking/cancel     { bookingId }
-//   POST book-api.hyperguest.com/2.0/booking/list       {}
+//   POST book-api.hyperguest.com/2.0/booking/cancel     { bookingId, reason (required, max 256), simulation }
+//   POST book-api.hyperguest.com/2.0/booking/list       { dates: { startDate, endDate, createdFrom, createdTo }, agencyReference, clientEmail, page, limit <= 100 }
 //   GET  hg-static.hyperguest.com/hotels.json and /<propertyId>/property-static.json
 //
 // Rules from HyperGuest (ticket #2168722):
@@ -21,6 +22,9 @@ const logger = require('./loggerService');
 
 const SEARCH_BASE_URL = 'https://search-api.hyperguest.io/2.0/';
 const BOOK_BASE_URL = 'https://book-api.hyperguest.com/2.0/';
+const PRE_BOOK_BASE_URL = 'https://book-api.hyperguest.com/2.1/';
+const LIST_PAGE_LIMIT = 100;
+const CANCEL_REASON_MAX = 256;
 const STATIC_BASE_URL = 'https://hg-static.hyperguest.com/';
 const BOOKING_TIMEOUT_MS = 300000;
 const DEFAULT_CERTIFICATION_PROPERTY_IDS = Object.freeze(['19912']);
@@ -29,7 +33,7 @@ const ENDPOINTS = Object.freeze({
     hotels: { method: 'get', base: STATIC_BASE_URL, path: 'hotels.json', timeoutMs: 120000, maxBytes: 64 * 1024 * 1024 },
     propertyStatic: { method: 'get', base: STATIC_BASE_URL, timeoutMs: 30000, maxBytes: 16 * 1024 * 1024 },
     search: { method: 'get', base: SEARCH_BASE_URL, path: '', timeoutMs: 30000, maxBytes: 16 * 1024 * 1024 },
-    preBook: { method: 'post', base: BOOK_BASE_URL, path: 'booking/pre-book', timeoutMs: 60000, maxBytes: 8 * 1024 * 1024 },
+    preBook: { method: 'post', base: PRE_BOOK_BASE_URL, path: 'booking/pre-book', timeoutMs: 60000, maxBytes: 8 * 1024 * 1024 },
     createBooking: {
         method: 'post', base: BOOK_BASE_URL, path: 'booking/create',
         timeoutMs: BOOKING_TIMEOUT_MS, maxBytes: 8 * 1024 * 1024, outcomeUnknownOnFailure: true
@@ -192,9 +196,34 @@ function createHyperguestClient({
         search: params => request('search', { params: searchParams(params) }),
         preBook: payload => request('preBook', { payload }),
         createBooking: payload => request('createBooking', { payload }),
-        cancelBooking: payload => request('cancelBooking', { payload }),
-        listBookings: (payload = {}) => request('listBookings', { payload })
+        cancelBooking: input => request('cancelBooking', { payload: cancelPayload(input) }),
+        listBookings: (filters = {}) => request('listBookings', { payload: listPayload(filters) })
     };
+}
+
+// reason is required by HyperGuest ("N/A" when there is none); simulation=true
+// returns the penalty without cancelling.
+function cancelPayload({ bookingId, reason, simulation = false } = {}) {
+    const id = Number(bookingId);
+    if (!Number.isSafeInteger(id) || id <= 0) throw fail('hyperguest_booking_id_invalid', 400);
+    const text = typeof reason === 'string' ? reason.replace(/[\u0000-\u001f]+/g, ' ').trim() : '';
+    return { bookingId: id, reason: (text || 'N/A').slice(0, CANCEL_REASON_MAX), simulation: simulation === true };
+}
+
+const LIST_DATE_KEYS = ['startDate', 'endDate', 'createdFrom', 'createdTo'];
+function listPayload({ agencyReference, clientEmail, dates, page = 1, limit = LIST_PAGE_LIMIT } = {}) {
+    const payload = {
+        page: Number.isSafeInteger(Number(page)) && Number(page) > 0 ? Number(page) : 1,
+        limit: Math.min(LIST_PAGE_LIMIT, Number.isSafeInteger(Number(limit)) && Number(limit) > 0 ? Number(limit) : LIST_PAGE_LIMIT)
+    };
+    if (typeof agencyReference === 'string' && agencyReference.trim()) payload.agencyReference = agencyReference.trim();
+    if (typeof clientEmail === 'string' && clientEmail.trim()) payload.clientEmail = clientEmail.trim();
+    const window = {};
+    for (const key of LIST_DATE_KEYS) {
+        if (typeof dates?.[key] === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(dates[key])) window[key] = dates[key];
+    }
+    if (Object.keys(window).length) payload.dates = window;
+    return payload;
 }
 
 function supplierErrorFrom(data, httpStatus) {
@@ -252,6 +281,9 @@ function searchParams({ checkIn, checkOut, rooms, propertyIds, nationality, curr
 const defaultClient = createHyperguestClient();
 
 module.exports = {
+    PRE_BOOK_BASE_URL,
+    cancelPayload,
+    listPayload,
     SEARCH_BASE_URL,
     BOOK_BASE_URL,
     STATIC_BASE_URL,

@@ -25,18 +25,29 @@ function boardOf(code) {
     return { code: key || null, label: BOARD_LABELS[key] || { en: key || 'Not specified', ar: key || 'غير محدد' } };
 }
 
-function taxesOf(priceBlock) {
-    const items = (Array.isArray(priceBlock?.taxes) ? priceBlock.taxes : []).map(tax => ({
-        name: String(tax?.name || ''),
-        description: String(tax?.description || ''),
-        amount: money(tax?.amount),
-        currency: tax?.currency || priceBlock?.currency || null,
-        // "display" taxes are NOT in the price: the guest pays them at the hotel.
-        includedInPrice: tax?.relation !== 'display',
-        payableAtHotel: tax?.relation === 'display',
-        scope: tax?.scope || null,
-        frequency: tax?.frequency || null
-    }));
+function chargeItem(item, kind, fallbackCurrency) {
+    return {
+        kind,
+        name: String(item?.name || ''),
+        description: String(item?.description || ''),
+        amount: money(item?.amount),
+        currency: item?.currency || fallbackCurrency || null,
+        // "display" items are NOT in the price: the guest pays them at the hotel.
+        includedInPrice: item?.relation !== 'display',
+        payableAtHotel: item?.relation === 'display',
+        scope: item?.scope || null,
+        frequency: item?.frequency || null
+    };
+}
+
+// Taxes come with each price block; fees sit beside them (prices.fees). The
+// hotel works out what the guest pays locally on its own (sell) price, so the
+// sell block is preferred and the net block is the fallback.
+function taxesOf(priceBlock, fees = []) {
+    const items = [
+        ...(Array.isArray(priceBlock?.taxes) ? priceBlock.taxes : []).map(tax => chargeItem(tax, 'tax', priceBlock?.currency)),
+        ...(Array.isArray(fees) ? fees : []).map(fee => chargeItem(fee, 'fee', priceBlock?.currency))
+    ];
     const sum = filter => money(items.filter(filter).reduce((total, item) => total + (item.amount || 0), 0));
     return {
         items,
@@ -98,9 +109,12 @@ function cancellationOf(policies, { checkIn, totalPrice, currency, nightlyPrices
     };
 }
 
-function customerPriceFor({ net, bar }, { markupPercent = 10 } = {}) {
-    const marked = money(net * (1 + Number(markupPercent) / 100));
-    if (bar != null && marked < bar) return { amount: bar, basis: 'bar_floor' };
+// Same markup as every other Pillow Stays rate (paymentService.B2C_MARKUP_PERCENT);
+// paymentService applies the BAR floor again before any price is charged.
+const DEFAULT_MARKUP_PERCENT = 7;
+function customerPriceFor({ net, bar }, { markupPercent = DEFAULT_MARKUP_PERCENT } = {}) {
+    const marked = Math.ceil(net * (1 + Number(markupPercent) / 100) * 100 - 1e-6) / 100;
+    if (bar != null && marked < bar) return { amount: money(bar), basis: 'bar_floor' };
     return { amount: marked, basis: 'net_plus_markup' };
 }
 
@@ -139,11 +153,13 @@ function normalizeSearchResult(payload, { checkIn, currency, markupPercent } = {
                     board: boardOf(rate.board),
                     payment: { charge: rate.payment?.charge || null, chargeType: rate.payment?.chargeType || null },
                     prices: { currency: rateCurrency, net, sell, bar, customer: customer.amount, customerBasis: customer.basis },
-                    taxes: taxesOf(prices.net),
+                    taxes: taxesOf(prices.sell?.taxes ? prices.sell : prices.net, prices.fees),
                     remarks,
+                    nightlyNet,
+                    // Penalties are what HyperGuest charges us (net basis), exactly as
+                    // RateHawk's amount_charge: the guest's fee on cancelling is this amount.
                     cancellation: cancellationOf(rate.cancellationPolicies, {
-                        checkIn, totalPrice: customer.amount, currency: rateCurrency,
-                        nightlyPrices: nightlyNet.map(value => money(value * customer.amount / net))
+                        checkIn, totalPrice: net, currency: rateCurrency, nightlyPrices: nightlyNet
                     }),
                     // What prebook/book must echo back.
                     supplierSelection: {
@@ -162,6 +178,7 @@ function normalizeSearchResult(payload, { checkIn, currency, markupPercent } = {
 
 module.exports = {
     BOARD_LABELS,
+    DEFAULT_MARKUP_PERCENT,
     NON_REFUNDABLE_DAYS,
     boardOf,
     cancellationOf,

@@ -43,45 +43,73 @@ function selectionOf(room) {
     };
 }
 
+// Pre-book 2.1: guests travel with each room (rooms[].pax); search.pax is rejected.
+// Nationality and currency repeat the search so the price basis is the same.
 function buildPreBookPayload({ propertyId, checkIn, checkOut, rooms, nationality, currency }) {
     if (!Array.isArray(rooms) || !rooms.length) throw fail('hyperguest_rooms_invalid');
     return {
         search: {
             dates: { from: checkIn, to: checkOut },
-            pax: rooms.map(paxOf),
             propertyId: Number(propertyId),
             ...(nationality ? { nationality } : {}),
             ...(currency ? { currency } : {})
         },
-        rooms: rooms.map(selectionOf)
+        rooms: rooms.map(room => {
+            const { roomId, ratePlanId, expectedPrice } = selectionOf(room);
+            return { roomId, ratePlanId, pax: paxOf(room), expectedPrice };
+        })
     };
 }
 
-// Prebook may change the price or the policy. Room by room, take the price
-// prebook confirms; fall back to the searched price only when prebook does not
-// return one for that room. `changes` lists every difference for the customer.
+function amountOf(value) {
+    if (value == null) return null;
+    if (typeof value === 'number' || typeof value === 'string') {
+        const number = Number(value);
+        return Number.isFinite(number) ? number : null;
+    }
+    for (const key of ['amount', 'price', 'newPrice', 'to', 'current', 'net']) {
+        const number = amountOf(value[key]);
+        if (number != null) return number;
+    }
+    return null;
+}
+
+// Pre-book answers (HyperGuest Hub docs): same price = the room comes back as it
+// is; lower price = the room comes back at the new price with a priceChange
+// object; higher price or no availability = the whole pre-book fails. So a
+// successful pre-book never asks the guest for more money. Room by room, book with
+// the price pre-book returned; keep the searched price when the room is unchanged.
 function confirmedSelections(preBookData, requestedRooms) {
-    const returned = Array.isArray(preBookData?.content?.rooms) ? preBookData.content.rooms
-        : Array.isArray(preBookData?.rooms) ? preBookData.rooms : [];
+    const content = preBookData?.content || preBookData || {};
+    const returned = Array.isArray(content.rooms) ? content.rooms : [];
     const changes = [];
     const rooms = requestedRooms.map((room, index) => {
         const requested = selectionOf(room);
         const match = returned.find(item => String(item?.roomId) === String(requested.roomId)
-            && String(item?.ratePlanId) === String(requested.ratePlanId)) || returned[index];
-        const price = match?.price || match?.expectedPrice || match?.prices?.net;
-        const amount = Number(price?.amount ?? price?.price);
-        const currency = price?.currency || requested.expectedPrice.currency;
-        if (Number.isFinite(amount) && amount !== requested.expectedPrice.amount) {
-            changes.push({ room: index + 1, field: 'price', from: requested.expectedPrice.amount, to: amount, currency });
+            && String(item?.ratePlanId) === String(requested.ratePlanId)) || returned[index] || null;
+        const changed = match?.priceChange && typeof match.priceChange === 'object' ? match.priceChange : null;
+        const returnedAmount = amountOf(changed) ?? amountOf(match?.expectedPrice) ?? amountOf(match?.price) ?? amountOf(match?.prices?.net);
+        const currency = match?.expectedPrice?.currency || match?.price?.currency || changed?.currency || requested.expectedPrice.currency;
+        const amount = changed && returnedAmount != null ? Math.round(returnedAmount * 100) / 100 : requested.expectedPrice.amount;
+        if (amount !== requested.expectedPrice.amount) {
+            changes.push({ room: index + 1, field: 'price', from: requested.expectedPrice.amount, to: amount, currency,
+                direction: amount < requested.expectedPrice.amount ? 'lower' : 'higher' });
         }
-        if (match?.cancellationPolicies) changes.push({ room: index + 1, field: 'cancellationPolicies', to: match.cancellationPolicies });
         return {
             ...requested,
-            expectedPrice: Number.isFinite(amount) ? { amount, currency } : requested.expectedPrice,
-            confirmedByPreBook: Number.isFinite(amount)
+            expectedPrice: { amount, currency },
+            confirmedByPreBook: Boolean(match),
+            ...(changed ? { priceChange: changed } : {})
         };
     });
-    return { rooms, changes };
+    return {
+        rooms,
+        changes,
+        // Only a higher price would need the guest's agreement; HyperGuest fails the
+        // pre-book instead, so this guards against an unexpected answer.
+        requiresCustomerConfirmation: changes.some(change => change.direction === 'higher'),
+        paymentOptions: content.paymentOptions ?? null
+    };
 }
 
 function birthDateForAge(checkIn, age) {
@@ -107,11 +135,13 @@ function guestsOf(room, checkIn, names = []) {
     return guests;
 }
 
+// We pay HyperGuest with our own virtual card; HyperGuest never charges it
+// (charge: false, always). Format confirmed in the Hub docs on 3 Dec 2026.
+// HYPERGUEST_PAYMENT_MODE=external remains for a contract that settles by invoice.
 function paymentDetailsFrom(env = process.env) {
-    const mode = String(env.HYPERGUEST_PAYMENT_MODE || 'external').trim().toLowerCase();
+    const mode = String(env.HYPERGUEST_PAYMENT_MODE || 'credit_card').trim().toLowerCase();
     if (mode === 'external') return { type: 'external' };
     if (mode !== 'credit_card') throw fail('hyperguest_payment_mode_invalid', 503);
-    // Our own virtual card. Format pending confirmation from HyperGuest (asked 3 Dec).
     const number = String(env.HYPERGUEST_VCC_NUMBER || '').replace(/\s+/g, '');
     const cvv = String(env.HYPERGUEST_VCC_CVV || '');
     const month = String(env.HYPERGUEST_VCC_EXPIRY_MONTH || '');
@@ -123,8 +153,8 @@ function paymentDetailsFrom(env = process.env) {
     }
     return {
         type: 'credit_card',
-        charge: false,
-        details: { number, cvv, expiry: { month, year }, name: { first, last } }
+        details: { number, cvv, expiry: { month, year }, name: { first, last } },
+        charge: false
     };
 }
 
@@ -145,11 +175,12 @@ function buildCreatePayload({ propertyId, checkIn, checkOut, rooms, confirmed, l
         reference: { agency: agencyReference },
         rooms: rooms.map((room, index) => {
             const { roomId, ratePlanId, expectedPrice } = confirmed[index];
-            const request = specialRequests?.[index] || room.specialRequests;
+            const requests = [specialRequests?.[index], room.specialRequests].flat()
+                .map(text => typeof text === 'string' ? text.trim().slice(0, 1000) : '').filter(Boolean);
             return {
                 roomId, ratePlanId, expectedPrice,
                 guests: guestsOf(room, checkIn, room.guestNames),
-                ...(request ? { specialRequests: [String(request)] } : {})
+                ...(requests.length ? { specialRequests: requests } : {})
             };
         }),
         paymentDetails: paymentDetailsFrom(env)
@@ -173,6 +204,22 @@ function findInList(listData, agencyReference) {
     return bookings.find(booking => JSON.stringify(booking).includes(`"${agencyReference}"`)) || null;
 }
 
+// The penalty in a cancel (or simulation) answer. The Hub documents the
+// simulation flag but not the answer's fields, so this reads the common shapes
+// and returns null rather than guess; callers then rely on the booked policy.
+function penaltyFromCancelResponse(data) {
+    const content = data?.content || data || {};
+    for (const key of ['penalty', 'cancellationPenalty', 'cancellationFee', 'fee', 'charge', 'penaltyAmount']) {
+        const value = content[key];
+        const amount = amountOf(value);
+        const currency = (value && typeof value === 'object' ? value.currency : null) || content.currency || null;
+        if (amount != null && amount >= 0 && /^[A-Z]{3}$/.test(String(currency || ''))) {
+            return { amount: Math.round(amount * 100) / 100, currency };
+        }
+    }
+    return null;
+}
+
 function createHyperguestBookingService({
     client = defaultClient,
     env = process.env,
@@ -194,7 +241,7 @@ function createHyperguestBookingService({
     async function settleByBookingList(agencyReference) {
         for (let attempt = 1; attempt <= settleAttempts; attempt += 1) {
             try {
-                const list = await client.listBookings({});
+                const list = await client.listBookings({ agencyReference, limit: 100 });
                 if (list.ok) {
                     const found = findInList(list.data, agencyReference);
                     if (found) return { status: 'confirmed', source: 'booking_list', bookingId: bookingIdFrom(found), booking: found, attempt };
@@ -209,8 +256,8 @@ function createHyperguestBookingService({
         const agencyReference = request.agencyReference || newAgencyReference(now());
         const pre = await preBook(request);
         if (!pre.ok) return { status: 'failed', stage: 'prebook', agencyReference, preBook: pre, error: pre.error };
-        if (pre.changes.length && request.acceptChanges !== true) {
-            // The customer must see a new price or policy before we book.
+        if (pre.requiresCustomerConfirmation && request.acceptChanges !== true) {
+            // Never book at a higher price than the guest agreed to.
             return { status: 'needs_customer_confirmation', stage: 'prebook', agencyReference, preBook: pre, changes: pre.changes };
         }
         const payload = buildCreatePayload({ ...request, confirmed: pre.rooms, agencyReference, env });
@@ -238,10 +285,24 @@ function createHyperguestBookingService({
         return { status: 'failed', stage: 'book', agencyReference, preBook: pre, response, error: response.error };
     }
 
+    // simulation=true returns HyperGuest's penalty without cancelling.
+    async function simulateCancel({ bookingId, reason } = {}) {
+        if (bookingId == null) throw fail('hyperguest_booking_id_required');
+        const response = await client.cancelBooking({ bookingId, reason, simulation: true });
+        return { ok: response.ok, response, error: response.error, penalty: response.ok ? penaltyFromCancelResponse(response.data) : null };
+    }
+
     async function cancel({ bookingId, nonRefundable = false, reason } = {}) {
         if (bookingId == null) throw fail('hyperguest_booking_id_required');
-        const response = await client.cancelBooking({ bookingId, ...(reason ? { reason } : {}) });
-        if (response.ok) return { status: 'cancelled', bookingId, response };
+        let response;
+        try {
+            response = await client.cancelBooking({ bookingId, reason, simulation: false });
+        } catch (error) {
+            // A lost answer may still have cancelled: the caller checks the booking list.
+            return { status: 'unknown', bookingId, error: { code: error.code || 'hyperguest_request_unavailable' } };
+        }
+        if (response.ok) return { status: 'cancelled', bookingId, response, penalty: penaltyFromCancelResponse(response.data) };
+        if (response.httpStatus >= 500) return { status: 'unknown', bookingId, response, error: response.error };
         return {
             status: 'not_cancelled',
             bookingId,
@@ -256,11 +317,21 @@ function createHyperguestBookingService({
         };
     }
 
-    return { preBook, book, cancel, settleByBookingList };
+    // The booking as HyperGuest's list shows it now, found by our own reference.
+    async function findBooking(agencyReference) {
+        const list = await client.listBookings({ agencyReference, limit: 100 });
+        if (!list.ok) return { ok: false, error: list.error };
+        const booking = findInList(list.data, agencyReference);
+        return { ok: true, booking, bookingId: booking ? bookingIdFrom(booking) : null, status: booking ? bookingStatusFrom(booking) : null };
+    }
+
+    return { preBook, book, cancel, simulateCancel, findBooking, settleByBookingList };
 }
 
 module.exports = {
     birthDateForAge,
+    bookingStatusFrom,
+    penaltyFromCancelResponse,
     buildCreatePayload,
     buildPreBookPayload,
     bookingIdFrom,

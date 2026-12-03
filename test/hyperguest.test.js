@@ -4,11 +4,13 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { createHyperguestClient, guestsParam, maskSecrets, searchParams } = require('../services/hyperguestClient');
 const { normalizeSearchResult, cancellationOf, customerPriceFor, taxesOf } = require('../services/hyperguestOffers');
-const { createHyperguestBookingService, paymentDetailsFrom, buildPreBookPayload } = require('../services/hyperguestBookingService');
+const { createHyperguestBookingService, paymentDetailsFrom, buildPreBookPayload, confirmedSelections, penaltyFromCancelResponse } = require('../services/hyperguestBookingService');
 
 const TOKEN = 'test-token-0123456789abcdef';
 const ENV = { HYPERGUEST_API_TOKEN: TOKEN };
 const silent = { info() {} };
+const VCC = { HYPERGUEST_VCC_NUMBER: '4111111111111111', HYPERGUEST_VCC_CVV: '123', HYPERGUEST_VCC_EXPIRY_MONTH: '12',
+    HYPERGUEST_VCC_EXPIRY_YEAR: '2030', HYPERGUEST_VCC_HOLDER_FIRST: 'Remal', HYPERGUEST_VCC_HOLDER_LAST: 'Group' };
 
 function fakeHttp(handler) {
     const calls = [];
@@ -86,7 +88,9 @@ test('masking hides the token, card numbers and CVV but keeps other numbers', ()
 
 test('customer price never goes below BAR', () => {
     assert.deepEqual(customerPriceFor({ net: 188.12, bar: 228 }, { markupPercent: 10 }), { amount: 228, basis: 'bar_floor' });
-    assert.deepEqual(customerPriceFor({ net: 122.27, bar: 135.86 }, { markupPercent: 15 }), { amount: 140.61, basis: 'net_plus_markup' });
+    // Rounded up to the cent, so the markup is never short.
+    assert.deepEqual(customerPriceFor({ net: 122.27, bar: 135.86 }, { markupPercent: 15 }), { amount: 140.62, basis: 'net_plus_markup' });
+    assert.deepEqual(customerPriceFor({ net: 122.27, bar: 120 }), { amount: 130.83, basis: 'net_plus_markup' });
     assert.deepEqual(customerPriceFor({ net: 100, bar: null }, { markupPercent: 10 }), { amount: 110, basis: 'net_plus_markup' });
 });
 
@@ -132,20 +136,49 @@ test('search normalisation keeps board, remarks, package flag and what prebook n
     assert.deepEqual(offers[0].supplierSelection.expectedPrice, { amount: 75.24, currency: 'USD' });
 });
 
-test('prebook payload echoes the exact room, rate and price', () => {
+test('pre-book 2.1 sends guests on each room, never search.pax', () => {
     const payload = buildPreBookPayload(bookingRequest);
-    assert.deepEqual(payload.search.pax, [{ adults: 2, children: [8, 1] }]);
-    assert.deepEqual(payload.rooms, [selection]);
+    assert.equal(payload.search.pax, undefined);
+    assert.deepEqual(payload.rooms, [{ ...selection, pax: { adults: 2, children: [8, 1] } }]);
     assert.deepEqual(payload.search.dates, { from: '2027-01-20', to: '2027-01-22' });
+    assert.equal(payload.search.propertyId, 19912);
 });
 
-test('payment is behind a switch: external by default, our VCC with charge=false when enabled', () => {
-    assert.deepEqual(paymentDetailsFrom({}), { type: 'external' });
-    assert.throws(() => paymentDetailsFrom({ HYPERGUEST_PAYMENT_MODE: 'credit_card' }), { code: 'hyperguest_vcc_unavailable' });
-    const card = paymentDetailsFrom({ HYPERGUEST_PAYMENT_MODE: 'credit_card', HYPERGUEST_VCC_NUMBER: '4111111111111111', HYPERGUEST_VCC_CVV: '123',
-        HYPERGUEST_VCC_EXPIRY_MONTH: '12', HYPERGUEST_VCC_EXPIRY_YEAR: '2030', HYPERGUEST_VCC_HOLDER_FIRST: 'Remal', HYPERGUEST_VCC_HOLDER_LAST: 'Group' });
-    assert.equal(card.type, 'credit_card');
-    assert.equal(card.charge, false);
+test('payment: our VCC with charge=false by default; external only when switched', () => {
+    assert.throws(() => paymentDetailsFrom({}), { code: 'hyperguest_vcc_unavailable' });
+    assert.deepEqual(paymentDetailsFrom({ HYPERGUEST_PAYMENT_MODE: 'external' }), { type: 'external' });
+    assert.deepEqual(paymentDetailsFrom(VCC), { type: 'credit_card', charge: false,
+        details: { number: '4111111111111111', cvv: '123', expiry: { month: '12', year: '2030' }, name: { first: 'Remal', last: 'Group' } } });
+});
+
+test('pre-book result: same room as is, a lower price comes with priceChange', () => {
+    const rooms = [{ adults: 2, selection }, { adults: 1, selection: { ...selection, roomId: 1, expectedPrice: { amount: 50, currency: 'USD' } } }];
+    const result = confirmedSelections({ content: { paymentOptions: [{ type: 'credit_card' }], rooms: [
+        { roomId: 31447, ratePlanId: 865905 },
+        { roomId: 1, ratePlanId: 865905, priceChange: { amount: 45.5, currency: 'USD' } }
+    ] } }, rooms);
+    assert.deepEqual(result.rooms.map(room => room.expectedPrice.amount), [75.24, 45.5]);
+    assert.deepEqual(result.changes, [{ room: 2, field: 'price', from: 50, to: 45.5, currency: 'USD', direction: 'lower' }]);
+    assert.equal(result.requiresCustomerConfirmation, false);
+    assert.deepEqual(result.paymentOptions, [{ type: 'credit_card' }]);
+});
+
+test('cancel always sends a reason ("N/A" if none) and the simulation flag', async () => {
+    const http = fakeHttp(() => ({ status: 200, data: { content: {} } }));
+    const client = createHyperguestClient({ http, env: ENV, log: silent });
+    await client.cancelBooking({ bookingId: 12 });
+    await client.cancelBooking({ bookingId: '13', reason: 'x'.repeat(300), simulation: true });
+    assert.deepEqual(http.calls[0].data, { bookingId: 12, reason: 'N/A', simulation: false });
+    assert.equal(http.calls[1].data.reason.length, 256);
+    assert.equal(http.calls[1].data.simulation, true);
+    assert.throws(() => client.cancelBooking({ bookingId: 'abc' }), { code: 'hyperguest_booking_id_invalid' });
+});
+
+test('booking list filters by our reference, at most 100 per page', async () => {
+    const http = fakeHttp(() => ({ status: 200, data: { content: { bookings: [] } } }));
+    const client = createHyperguestClient({ http, env: ENV, log: silent });
+    await client.listBookings({ agencyReference: 'PS-HG-1', limit: 500, dates: { createdFrom: '2026-12-01', bogus: 'x' } });
+    assert.deepEqual(http.calls[0].data, { page: 1, limit: 100, agencyReference: 'PS-HG-1', dates: { createdFrom: '2026-12-01' } });
 });
 
 function stubClient({ create, list = [] }) {
@@ -166,7 +199,7 @@ test('a booking timeout is settled through the booking list, never reported as f
         list: [[], []]
     });
     client.listBookings = async () => ({ ok: true, data: { content: { bookings: [{ bookingId: 777, reference: { agency: reference } }] } } });
-    const service = createHyperguestBookingService({ client, env: {}, sleep: async () => {}, settleDelayMs: 0 });
+    const service = createHyperguestBookingService({ client, env: VCC, sleep: async () => {}, settleDelayMs: 0 });
     const result = await service.book(bookingRequest);
     assert.equal(result.status, 'confirmed');
     assert.equal(result.source, 'booking_list');
@@ -175,32 +208,49 @@ test('a booking timeout is settled through the booking list, never reported as f
 
 test('if the booking list never shows it, the outcome stays unknown (not failed)', async () => {
     const client = stubClient({ create: async () => { throw Object.assign(new Error('x'), { code: 'hyperguest_request_timeout', outcomeUnknown: true }); } });
-    const service = createHyperguestBookingService({ client, env: {}, sleep: async () => {}, settleAttempts: 3, settleDelayMs: 0 });
+    const service = createHyperguestBookingService({ client, env: VCC, sleep: async () => {}, settleAttempts: 3, settleDelayMs: 0 });
     const result = await service.book(bookingRequest);
     assert.equal(result.status, 'unknown');
     assert.equal(client.listCalls, 3);
 });
 
-test('a price change at prebook needs the customer to confirm before booking', async () => {
+test('an unexpected higher price at pre-book is never booked without the guest', async () => {
     let created = false;
     const client = stubClient({ create: async () => { created = true; return { ok: true, data: {} }; } });
-    client.preBook = async () => ({ ok: true, data: { content: { rooms: [{ roomId: 31447, ratePlanId: 865905, price: { amount: 80, currency: 'USD' } }] } } });
-    const service = createHyperguestBookingService({ client, env: {} });
+    client.preBook = async () => ({ ok: true, data: { content: { rooms: [{ roomId: 31447, ratePlanId: 865905, priceChange: { amount: 80, currency: 'USD' } }] } } });
+    const service = createHyperguestBookingService({ client, env: VCC });
     const result = await service.book({ ...bookingRequest, acceptChanges: false });
     assert.equal(result.status, 'needs_customer_confirmation');
-    assert.deepEqual(result.changes[0], { room: 1, field: 'price', from: 75.24, to: 80, currency: 'USD' });
+    assert.deepEqual(result.changes[0], { room: 1, field: 'price', from: 75.24, to: 80, currency: 'USD', direction: 'higher' });
     assert.equal(created, false);
+});
+
+test('a lower price at pre-book is booked at the lower price without asking', async () => {
+    let sent;
+    const client = stubClient({ create: async payload => { sent = payload; return { ok: true, data: { content: { bookingId: 5 } } }; } });
+    client.preBook = async () => ({ ok: true, data: { content: { rooms: [{ roomId: 31447, ratePlanId: 865905, priceChange: { amount: 70, currency: 'USD' } }] } } });
+    const service = createHyperguestBookingService({ client, env: VCC });
+    const result = await service.book({ ...bookingRequest, acceptChanges: false });
+    assert.equal(result.status, 'confirmed');
+    assert.deepEqual(sent.rooms[0].expectedPrice, { amount: 70, currency: 'USD' });
+});
+
+test('penalty is read from a cancel answer only when its amount and currency are clear', () => {
+    assert.deepEqual(penaltyFromCancelResponse({ content: { penalty: { amount: 12.5, currency: 'USD' } } }), { amount: 12.5, currency: 'USD' });
+    assert.equal(penaltyFromCancelResponse({ content: { penalty: 12.5 } }), null);
+    assert.equal(penaltyFromCancelResponse({ content: { cancelSimulation: true } }), null);
 });
 
 test('booking create sends prebook price, guests with birth dates and our agency reference', async () => {
     let sent;
     const client = stubClient({ create: async payload => { sent = payload; return { ok: true, data: { content: { bookingId: 55, status: 'Confirmed' } } }; } });
-    const service = createHyperguestBookingService({ client, env: {} });
+    const service = createHyperguestBookingService({ client, env: VCC });
     const result = await service.book(bookingRequest);
     assert.equal(result.status, 'confirmed');
     assert.equal(result.bookingId, 55);
     assert.match(sent.reference.agency, /^PS-HG-\d{8}-[0-9A-F]{8}$/);
-    assert.deepEqual(sent.paymentDetails, { type: 'external' });
+    assert.equal(sent.paymentDetails.type, 'credit_card');
+    assert.equal(sent.paymentDetails.charge, false);
     assert.equal(sent.rooms[0].guests.length, 4);
     assert.deepEqual(sent.rooms[0].guests.map(guest => guest.title), ['MR', 'MR', 'C', 'C']);
     assert.equal(sent.rooms[0].guests[2].birthDate, '2019-01-19');
