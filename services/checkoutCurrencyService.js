@@ -102,7 +102,12 @@ async function createQuote(input, identity, options = {}) {
     const target = input.payment_currency;
     if (!currencies[target]) throw fail('unsupported_payment_currency');
     const details = offer(input);
-    const info = ratehawk.getCheckoutRateContext(input.prebook_context || input.offer_context, details.book_hash);
+    const token = input.prebook_context || input.offer_context;
+    // HyperGuest rooms carry their own signed context (hyperguestRates), not RateHawk's.
+    const hyperguest = require('./hyperguestRates');
+    const info = hyperguest.isHyperguestHash(details.book_hash)
+        ? hyperguest.readContext(token, details.book_hash, { kinds: ['hotelpage', 'prebook'] })
+        : ratehawk.getCheckoutRateContext(token, details.book_hash);
     require('./checkoutProcessService').verifyRateIdentity(info, details);
     const now = options.now ?? Date.now();
     const fx = await liveRates(details.currency, target, { ...options, now });

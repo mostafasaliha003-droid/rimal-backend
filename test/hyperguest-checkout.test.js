@@ -132,3 +132,25 @@ test('HyperGuest checkout refuses a changed total, another room, and is off unle
     await assert.rejects(checkout.createCheckout(input(rate, prebooked.prebook_context), crypto.randomUUID(), '192.0.2.10', identity),
         { code: 'checkout_unavailable' });
 });
+
+test('the website payment quote accepts a HyperGuest room and checkout charges the quoted AED amount', async context => {
+    const scenario = environment(context);
+    const { page, prebooked, rate } = await prebookedOffer(context);
+    const fx = require('../services/checkoutCurrencyService');
+    const rows = [{ base: 'USD', quote: 'AED', date: new Date().toISOString().slice(0, 10), rate: '3.6725' }];
+    const fetcher = async () => ({ ok: true, json: async () => rows });
+    const quoteInput = ctx => ({ ...input(rate, ctx), payment_currency: 'AED' });
+    // The quote is asked for with the prebook context (website) or the hotel-page one.
+    const quote = await fx.createQuote(quoteInput(prebooked.prebook_context), identity, { fetcher });
+    assert.equal(quote.currency, 'AED');
+    assert.equal(quote.amount, 392.96);
+    const fromPage = page.rates[0];
+    const pageQuote = await fx.createQuote({ ...input(fromPage, page.rates[0].offer_context), prebook_context: undefined,
+        offer_context: fromPage.offer_context, payment_currency: 'USD' }, identity, { fetcher });
+    assert.equal(pageQuote.amount, 107);
+    await assert.rejects(fx.createQuote({ ...quoteInput(prebooked.prebook_context), total: 99 }, identity, { fetcher }), /rate|price|mismatch|changed/i);
+    const result = await checkout.createCheckout(input(rate, prebooked.prebook_context, { payment_quote: quote.token }), crypto.randomUUID(), '192.0.2.10', identity);
+    assert.equal(result.status, 'awaiting_payment');
+    assert.equal(scenario.intent.mock.calls[0].arguments[0].currency, 'AED');
+    assert.equal(scenario.record.currency, 'AED');
+});
